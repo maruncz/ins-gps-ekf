@@ -95,11 +95,31 @@ bool EKF::updateWithGPSMeasurements(std::vector<Eigen::Matrix<double, 6, 1>> gps
 
   // Calculate measurement vector
   Eigen::VectorXd z = pos_vel_state - gps_data_mean;
+
+  // Azimuth alignment: force-inject the heading error as the difference
+  // between the DCM-derived yaw and the course derived from the state's
+  // horizontal velocity (course is indirectly GPS-corrected through the
+  // velocity updates).
+  bool inject_heading = false;
   if (is_vel_higher_than_threshold && use_azimuth_alignment_) {
-    double gps_heading = std::atan2(pos_vel_state(4), pos_vel_state(3));
-    double ins_heading = EKF_INS::Utils::toEulerAngles(std::get<2>(ins_navigation_state_))(2);
-    z_heading_ = ins_heading - gps_heading;
-    logger_->debug("vel: {} gps_heading: {} ins_heading: {} z_heading_: {}", vel, gps_heading, ins_heading, z_heading_);
+    double course_heading = std::atan2(pos_vel_state(4), pos_vel_state(3));
+    double ins_heading = Utils::yawFromDcm(std::get<2>(ins_navigation_state_));
+    z_heading_ = std::remainder(ins_heading - course_heading, 2.0 * M_PI);
+    logger_->debug("vel: {} course_heading: {} ins_heading: {} z_heading_: {}", vel, course_heading, ins_heading, z_heading_);
+
+    // Ambiguity guard: if course and heading disagree by more than ~90°,
+    // the difference is almost certainly a 180° flip (Euler branch noise
+    // or a genuinely wrong course), not a legitimate correction — do not
+    // inject, keep the Kalman-corrected yaw error instead.
+    if (std::abs(z_heading_) > M_PI / 2.0) {
+      logger_->warn("Azimuth alignment blocked: heading/course disagree by {:.1f}° "
+                    "(ins: {:.1f}°, course: {:.1f}°) — no heading injection",
+                    std::abs(z_heading_) * 180.0 / M_PI, ins_heading * 180.0 / M_PI,
+                    course_heading * 180.0 / M_PI);
+      inject_heading = false;
+    } else {
+      inject_heading = true;
+    }
   }
   logger_->debug("EKF::updateWithGPSMeasurements - z: {}", z.transpose());
 
@@ -131,7 +151,7 @@ bool EKF::updateWithGPSMeasurements(std::vector<Eigen::Matrix<double, 6, 1>> gps
   // Velocity correction
   std::get<1>(fixed_navigation_state_) = std::get<1>(ins_navigation_state_) - fixed_error_state_.segment<3>(3);
   Eigen::Vector3d epsilon_n = fixed_error_state_.segment<3>(6);
-  if (is_vel_higher_than_threshold && use_azimuth_alignment_) {
+  if (inject_heading) {
     epsilon_n(2) = z_heading_;
   }
   Eigen::Matrix3d E_n;
@@ -166,7 +186,7 @@ bool EKF::updateWithGPSMeasurements(std::vector<Eigen::Matrix<double, 6, 1>> gps
     current_navigation_state_ = fixed_navigation_state_;
     current_error_state_ = fixed_error_state_;
     current_state_covariance_ = fixed_error_state_covariance_;
-    azimuth_ = EKF_INS::Utils::toEulerAngles(std::get<2>(fixed_navigation_state_))(2);
+    azimuth_ = Utils::yawFromDcm(std::get<2>(fixed_navigation_state_));
   }
   return true;  // correction applied — all offered measurements passed the gate
 }

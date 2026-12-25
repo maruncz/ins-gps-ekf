@@ -46,6 +46,16 @@ class Utils {
     return eulerAngles;
   }
 
+  // Stable yaw extraction from a body->NED DCM. Unlike Eigen's
+  // eulerAngles(), which picks from ambiguous solution branches and can
+  // flip 180° for near-straight motion (zero roll/pitch excitation),
+  // atan2 on the first two elements of the first column is continuous and
+  // branch-free (matches Utils::toRotationMatrix with roll=pitch=0, i.e.
+  // T = Rz(yaw)).
+  static inline double yawFromDcm(const Eigen::Matrix3d &T) {
+    return std::atan2(T(1, 0), T(0, 0));
+  }
+
   static Eigen::Matrix3d toRotationMatrix(Eigen::Vector3d eulerAngles) {
     Eigen::Matrix3d M;
     M = Eigen::AngleAxisd(eulerAngles(ROLL), Eigen::Vector3d::UnitX())
