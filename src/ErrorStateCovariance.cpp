@@ -13,6 +13,11 @@ ErrorStateCovariance::ErrorStateCovariance(std::shared_ptr<EKF_INS::ErrorState> 
   // Attitude: (3 deg)^2 for roll/pitch, (10 deg)^2 for yaw (for land vehicles)
   // Accel bias: (0.1 m/s^2)^2
   // Gyro bias: (0.01 rad/s)^2 = (0.57 deg/s)^2
+  //
+  // Zero FIRST: Eigen MatrixXd allocation is uninitialized garbage, and only
+  // the diagonal is set below. Uninitialized off-diagonals made P_pred (and
+  // every downstream gate decision) nondeterministic.
+  P_.setZero();
   P_.diagonal() << std::pow(5.0, 2),    std::pow(5.0, 2),    std::pow(10.0, 2),
                   std::pow(0.5, 2),    std::pow(0.5, 2),    std::pow(0.5, 2),
                   std::pow(3.0*M_PI/180.0, 2), std::pow(3.0*M_PI/180.0, 2), std::pow(10.0*M_PI/180.0, 2),

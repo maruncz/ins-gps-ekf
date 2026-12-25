@@ -11,6 +11,10 @@ ErrorState::ErrorState(std::shared_ptr<EKF_INS::NavigationState> navigation_stat
       delta_x_(15),
       F_(15, 15) {
   resetErrorState();
+  // Eigen fixed-size members are uninitialized by default — zero these so the
+  // first integrateState() never reads heap garbage (nondeterminism source).
+  current_f_bi_n_.setZero();
+  last_f_bi_n_.setZero();
 }
 
 Eigen::VectorXd ErrorState::getState() {
@@ -44,8 +48,12 @@ void ErrorState::integrateState(double dt) {
 
   // Azimuth correction
   if (use_azimuth_alignment_) {
-    if ((std::abs(current_f_bi_n_(n) - last_f_bi_n_(n)) >= acceleration_threshold_)
-        || (std::abs(current_f_bi_n_(e) - last_f_bi_n_(e)) >= acceleration_threshold_)) {
+    // Guard: without a previous sample the threshold comparison below read
+    // uninitialized memory (garbage branch corrupted epsilon_n_(d), the
+    // heading error — root cause of nondeterministic 180° attitude flips).
+    if (has_last_f_bi_n_
+        && ((std::abs(current_f_bi_n_(n) - last_f_bi_n_(n)) >= acceleration_threshold_)
+            || (std::abs(current_f_bi_n_(e) - last_f_bi_n_(e)) >= acceleration_threshold_))) {
       double delta_azimuth =
           -((delta_v_dot_n_(e) * current_f_bi_n_(n) - delta_v_dot_n_(n) * current_f_bi_n_(e) + Utils::g * epsilon_n_(n) * current_f_bi_n_(n)
               + Utils::g * epsilon_n_(e) * current_f_bi_n_(e))
@@ -54,6 +62,7 @@ void ErrorState::integrateState(double dt) {
       epsilon_n_(d) = delta_azimuth;
     }
     last_f_bi_n_ = current_f_bi_n_;
+    has_last_f_bi_n_ = true;
   }
 }
 

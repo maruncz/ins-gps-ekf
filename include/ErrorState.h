@@ -49,6 +49,9 @@ class ErrorState {
   const bool use_azimuth_alignment_;
   const double acceleration_threshold_ = 0.2;
   Eigen::Vector3d current_f_bi_n_, last_f_bi_n_;
+  // True once last_f_bi_n_ holds a real sample; the very first
+  // integrateState() call has no previous specific force to compare against.
+  bool has_last_f_bi_n_ = false;
 
   enum Pose { phi, lambda, h };
   enum Vel { n, e, d };
