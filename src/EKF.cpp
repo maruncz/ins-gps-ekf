@@ -250,7 +250,6 @@ void EKF::setInitialState(Eigen::Vector3d p_0, Eigen::Vector3d v_0, Eigen::Matri
 }
 
 void EKF::start() {
-  tracker_->resetClock();
   is_running_ = true;
 }
 } // namespace EKF_INS

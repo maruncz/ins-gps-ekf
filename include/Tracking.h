@@ -9,7 +9,6 @@
 #include "ErrorState.h"
 #include "ErrorStateCovariance.h"
 #include "NavigationState.h"
-#include <chrono>
 #include <numeric>
 #include <vector>
 
@@ -32,7 +31,6 @@ public:
   }
 
  protected:
-  void resetClock();
   void setQMatrix(const Eigen::MatrixXd &Q);
   void setForcedDt(double dt_s);
   void setCovarianceDt(double dt_s);
@@ -40,15 +38,15 @@ public:
  private:
   void updateTrackingWithMeasurements(Eigen::Vector3d f_bi_b, Eigen::Vector3d omega_bi_b);
   void checkAndUpdate();
-  void updateDT();
 
   std::shared_ptr<EKF_INS::NavigationState> navigation_state_ptr_;
   std::shared_ptr<EKF_INS::ErrorState> error_state_ptr_;
   std::shared_ptr<EKF_INS::ErrorStateCovariance> error_state_covariance_ptr_;
 
   std::vector<Eigen::Vector3d> f_measurements_, g_measurements_;
-  std::chrono::duration<double> dt_;
-  std::chrono::high_resolution_clock::time_point clock_;
+  // Integration step in seconds. Provided EXCLUSIVELY via setForcedDt() —
+  // the library never reads wall-clock time.
+  double dt_ = 0.0;
 
   std::shared_ptr<spdlog::logger> logger_;
 
