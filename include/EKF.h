@@ -15,7 +15,7 @@ class EKF {
  public:
   EKF();
   void updateWithInertialMeasurement(Eigen::Vector3d data, enum Type type);
-  void updateWithGPSMeasurements(std::vector<Eigen::Matrix<double, 6, 1>> gps_data);
+  bool updateWithGPSMeasurements(std::vector<Eigen::Matrix<double, 6, 1>> gps_data);
   Eigen::VectorXd getErrorState();
   std::tuple<Eigen::Vector3d, Eigen::Vector3d, Eigen::Matrix3d> getNavigationState();
   Eigen::MatrixXd getErrorStateCovariance();

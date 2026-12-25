@@ -73,14 +73,14 @@ void EKF::updateWithInertialMeasurement(Eigen::Vector3d data, EKF_INS::Type type
   }
 }
 
-void EKF::updateWithGPSMeasurements(std::vector<Eigen::Matrix<double, 6, 1>> gps_data) {
+bool EKF::updateWithGPSMeasurements(std::vector<Eigen::Matrix<double, 6, 1>> gps_data) {
   if (!is_running_) {
     logger_->warn("EKF::updateWithGPSMeasurements - EKF not running yet");
-    return;
+    return false;
   }
   if (gps_data.empty()) {
     logger_->warn("EKF::updateWithGPSMeasurements - Got empty GPS data");
-    return;
+    return false;
   }
 
   // Arrange gps data in error state manner
@@ -115,7 +115,7 @@ void EKF::updateWithGPSMeasurements(std::vector<Eigen::Matrix<double, 6, 1>> gps
     if (mahalanobis_sq > chi_sq_threshold_6dof) {
       logger_->warn("GPS innovation rejected: d²={:.1f} > threshold={:.1f}",
                     mahalanobis_sq, chi_sq_threshold_6dof);
-      return;  // skip measurement entirely — do not apply correction
+      return false;  // skip measurement entirely — do not apply correction
     }
   }
 
@@ -168,6 +168,7 @@ void EKF::updateWithGPSMeasurements(std::vector<Eigen::Matrix<double, 6, 1>> gps
     current_state_covariance_ = fixed_error_state_covariance_;
     azimuth_ = EKF_INS::Utils::toEulerAngles(std::get<2>(fixed_navigation_state_))(2);
   }
+  return true;  // correction applied — all offered measurements passed the gate
 }
 
 Eigen::VectorXd EKF::getErrorState() {
