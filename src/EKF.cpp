@@ -83,6 +83,21 @@ bool EKF::updateWithGPSMeasurements(std::vector<Eigen::Matrix<double, 6, 1>> gps
     return false;
   }
 
+  // Refresh the cached state/covariance/error-state from the tracker before
+  // computing this correction. The caches above are refreshed only during
+  // IMU propagation, but a previous correction since the last propagation
+  // (GPS update then ZUPT pseudo-update on one row) writes the tracker
+  // directly — without this refresh the second correction would compute its
+  // innovation and Kalman gain against the pre-first-correction state and
+  // P (measured: stale P_pos ~11 rad² instead of the post-GPS ~R_pos gave
+  // the ZUPT a large position gain with velocity cross-terms → ~200 m
+  // position push per row → the --zupt position teleport). When no
+  // correction happened since the last refresh these are the same reads —
+  // behavior is bit-identical (no-regret).
+  ins_navigation_state_ = tracker_->getNavigationState();
+  ins_error_state_ = tracker_->getErrorState();
+  ins_error_state_covariance_ = tracker_->getErrorStateCovariance();
+
   // Arrange gps data in error state manner
   auto gps_data_mean = Utils::calcMeanVector(gps_data);
   logger_->debug("EKF::updateWithGPSMeasurements - gps_data_mean: {}", gps_data_mean.transpose());
