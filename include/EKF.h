@@ -16,6 +16,15 @@ class EKF {
   EKF();
   void updateWithInertialMeasurement(Eigen::Vector3d data, enum Type type);
   bool updateWithGPSMeasurements(std::vector<Eigen::Matrix<double, 6, 1>> gps_data);
+  // Dedicated 3-DOF zero-velocity update (ZUPT): measurement = `velocity`
+  // (zero NED at a stop), H selects ONLY the velocity error states, R is the
+  // velocity-only 3x3 covariance, chi-square gate at 3 DOF (12.84 =
+  // chi^2(3) at 99.50% CL, matching the app's per-block GATE_CHI2_3DOF).
+  // The 6-DOF GPS gate and the position block are not involved. Fails
+  // closed (returns false, state/P untouched) on a non-positive-definite
+  // innovation covariance or a non-finite statistic. Returns true iff the
+  // correction was applied.
+  bool updateWithZuptVelocity(Eigen::Vector3d velocity, const Eigen::Matrix3d &R_velocity);
   Eigen::VectorXd getErrorState();
   std::tuple<Eigen::Vector3d, Eigen::Vector3d, Eigen::Matrix3d> getNavigationState();
   Eigen::MatrixXd getErrorStateCovariance();

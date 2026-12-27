@@ -265,6 +265,7 @@ Main filter class. All public methods are thread-safe for reading state.
 | `void start()` | Start the filter (resets the clock). Must be called before feeding measurements. |
 | `void updateWithInertialMeasurement(Vector3d data, Type type)` | Feed an IMU sample. `type` is `ACCELEROMETER` (m/s<sup>2</sup>, body frame) or `GYRO` (rad/s, body frame). |
 | `bool updateWithGPSMeasurements(vector<Matrix<double,6,1>> gps_data)` | Feed one or more GPS fixes. Each 6&times;1 vector: [lat (rad), lon (rad), alt (m), v_N, v_E, v_D] (m/s). Multiple fixes are averaged. Returns `true` iff the correction was applied (the χ² innovation gate passed); `false` if the filter is not running, the input is empty, or the gate rejected the measurement. |
+    // `updateWithZuptVelocity(0, R_velocity)` | Dedicated 3-DOF zero-velocity (ZUPT) update: measurement = `velocity` (zero NED at a stop), H selects only the velocity error states, `R_velocity` is the 3&times;3 velocity-only covariance, own χ² gate at 3 DOF (12.84 = χ²(3) at 99.50% CL). Fails closed (returns `false`, state/P untouched) on a non-positive-definite innovation covariance or a non-finite statistic. Entry-refreshes state/covariance like the GPS update (safe back-to-back GPS→ZUPT). Returns `true` iff the correction was applied. |
 | `void setQMatrix(const MatrixXd &Q)` | Set process noise covariance (15&times;15). |
 | `void setRMatrix(const MatrixXd &R)` | Set measurement noise covariance (6&times;6). |
 | `tuple<Vector3d, Vector3d, Matrix3d> getNavigationState()` | Returns (position, velocity, DCM). |
