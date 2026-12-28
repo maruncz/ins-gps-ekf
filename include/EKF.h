@@ -12,6 +12,35 @@
 namespace EKF_INS {
 enum Type { ACCELEROMETER, GYRO };
 
+// Outcome of the last EKF::updateWithGPSMeasurements call — the branch
+// the GPS gate took (fix-plan step 4). Exported by the app's --diag
+// sidecar (gps_update_kind column) so acceptance counts per branch are
+// unambiguous; gps_attempted/gps_accepted stay GPS-only as before.
+//   Rejected      — no correction applied (state/P untouched)
+//   Joint         — the coupled chi^2(6) = 18.0 gate passed, full 6-DOF
+//                   correction
+//   PositionOnly  — joint gate rejected, velocity marginal failed its
+//                   chi^2(3) gate but the position marginal passed →
+//                   position-only fallback update
+//   VelocityOnly  — joint gate rejected, position marginal failed but
+//                   the velocity marginal passed → velocity-only
+//                   fallback update
+enum class GpsUpdateKind { Rejected, Joint, PositionOnly, VelocityOnly };
+
+// Stable lowercase name of a kind for diagnostics export.
+inline constexpr const char *gpsUpdateKindName(GpsUpdateKind kind) {
+  switch (kind) {
+  case GpsUpdateKind::Joint:
+    return "joint";
+  case GpsUpdateKind::PositionOnly:
+    return "position_only";
+  case GpsUpdateKind::VelocityOnly:
+    return "velocity_only";
+  default:
+    return "rejected";
+  }
+}
+
 // Shared chi-square threshold for every 3-DOF innovation gate: the
 // (ZUPT) velocity update and the app-side per-block NIS diagnostics
 // (imudp::detail::GATE_CHI2_3DOF aliases this — one named literal across
@@ -24,21 +53,39 @@ class EKF {
  public:
   EKF();
   void updateWithInertialMeasurement(Eigen::Vector3d data, enum Type type);
-  // GPS correction — joint-only semantics (fix-plan step 3 kept only the
-  // no-regret parts): the coupled chi^2(6) gate at 18.0 (χ²(6) at
-  // 99.38% CL) decides on the full 6-DOF innovation, now FAIL-CLOSED —
-  // a non-positive-definite S (diverged P) or a non-finite statistic
-  // rejects before any correction runs (state/P untouched), matching
-  // gateChiSquare3's convention. The step-1 entry refresh of state/P is
-  // retained. Partial GPS dispatch (both directions: position-only when
-  // a velocity rejection would otherwise veto the fix; velocity-only
-  // when position fails) is DEFERRED to fix-plan step 4 together with
-  // the defect-2 covariance-units fix — measured at step 3, partial
-  // updates in either direction are unsafe at the current corrupt P
-  // units (velocity-only drags position through the p-v cross-
-  // covariance; position-only drags velocity). Returns true iff the
-  // joint correction was applied (= exported gps_accepted).
+  // GPS correction — joint-first semantics with partial dispatch as the
+  // fallback (fix-plan step 4):
+  //   1. the coupled chi^2(6) = 18.0 gate (chi^2(6) at 99.38% CL) on the
+  //      full innovation, FAIL-CLOSED — a non-positive-definite S
+  //      (diverged P) rejects before any correction runs (state/P
+  //      untouched), matching gateChiSquare3's convention; a passing
+  //      joint gate applies the joint 6-DOF correction (kind = Joint).
+  //      Every row the joint gate admitted is still a joint correction —
+  //      dispatch only ever ADDS accepted rows (acceptance is a strict
+  //      superset of the joint-only behavior).
+  //   2. when the joint gate rejects on its STATISTIC, the two fail-closed
+  //      chi^2(3) = CHI_SQ_3DOF marginals decide the dispatch:
+  //      position marginal passes / velocity fails → position-only
+  //      update (kind = PositionOnly), velocity passes / position fails →
+  //      velocity-only update (kind = VelocityOnly), both fail → reject.
+  //      Both marginals passing while the coupled statistic is still over
+  //      the 6-DOF threshold is a cross-block inconsistency the marginals
+  //      cannot see → reject fail-closed (no partial application).
+  //   The step-1 entry refresh of state/P is retained. Partial updates go
+  //   through updatePartialState (H selects the measured block, R is that
+  //   block's 3x3, chi^2(3) gate, cross-covariance injection into the
+  //   unmeasured states). The position-only branch does NOT run the
+  //   azimuth/course force-injection heuristic (it fires precisely when
+  //   the velocity innovation failed — the state course is the suspect
+  //   quantity); the velocity-only branch does (its velocity just passed
+  //   its gate, so the course is trustworthy). Returns true iff ANY
+  //   correction was applied (= exported gps_accepted); the branch is
+  //   reported by lastGpsUpdateKind().
   bool updateWithGPSMeasurements(std::vector<Eigen::Matrix<double, 6, 1>> gps_data);
+  // Branch taken by the most recent updateWithGPSMeasurements call
+  // (Rejected when no GPS update has run yet). Written on every call
+  // path, including the early returns.
+  GpsUpdateKind lastGpsUpdateKind() { return last_gps_kind_; }
   // Generic NED-velocity measurement update (3-DOF): measurement =
   // `velocity`, H selects ONLY the velocity error states, per-call
   // velocity-only 3x3 R, chi-square gate at CHI_SQ_3DOF (fail-closed on
@@ -101,6 +148,10 @@ class EKF {
   Eigen::MatrixXd H_;
 
   bool is_running_;
+
+  // Branch taken by the last updateWithGPSMeasurements (see
+  // GpsUpdateKind); written on every call path.
+  GpsUpdateKind last_gps_kind_ = GpsUpdateKind::Rejected;
 
   std::unique_ptr<spdlog::logger> logger_;
   std::shared_ptr<spdlog::sinks::stdout_color_sink_mt> console_sink_;

@@ -27,16 +27,28 @@ EKF::EKF() : Q_(15, 15), R_(6, 6), H_(6, 15), is_running_(false), use_azimuth_al
   }
   tracker_ = std::make_unique<EKF_INS::Tracking>(use_azimuth_alignment_);
 
-  // Initializing default Q matrix
+  // Initializing default Q matrix. Units (fix-plan step 4, defect 2):
+  // continuous-time spectral densities in ERROR-STATE UNITS — the δp
+  // lat/lon entries are rad^2/s, so the 0.01 m^2 position density is
+  // converted with 1/Re^2 (0.01 m^2/s = 2.46e-16 rad^2/s); altitude,
+  // velocity, attitude and bias entries are already in state units.
   Eigen::VectorXd q_diag(15);
-  q_diag << 0.01, 0.01, 0.01, 0.5, 0.5, 0.1, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3;
+  const double m2_to_rad2 = 1.0 / (Utils::Re * Utils::Re);
+  q_diag << 0.01 * m2_to_rad2, 0.01 * m2_to_rad2, 0.01, 0.5, 0.5, 0.1, 0.3, 0.3,
+      0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3;
   Q_ = q_diag.asDiagonal();
   tracker_->setQMatrix(Q_);
 
-  // Initializing default R matrix
+  // Initializing default R matrix. Units: the position states are
+  // geodetic lat/lon in radians, so 2.0e-9 rad^2 is sigma ~285 m per
+  // horizontal axis (NOT 5 m — the pre-fix comment claimed 5 m; see
+  // fix-plan step 4 / defect 2 and doc/tuning.md, where 285 m is the
+  // baseline R_pos the sweeps started from), 64 m^2 altitude.
   Eigen::VectorXd r_diag(6);
-  r_diag << 2.0e-9, 2.0e-9, 64.0,    // position: lat(rad²) σ=5m, lon(rad²) σ=5m, alt(m²) σ=8m
-             0.09,   0.09,   0.25;    // velocity: vN(m/s)² σ=0.3, vE(m/s)² σ=0.3, vD(m/s)² σ=0.5
+  r_diag << 2.0e-9, 2.0e-9,
+      64.0, // position: lat(rad²) σ≈285m, lon(rad²) σ≈285m, alt(m²) σ=8m
+      0.09, 0.09,
+      0.25; // velocity: vN(m/s)² σ=0.3, vE(m/s)² σ=0.3, vD(m/s)² σ=0.5
   R_ = r_diag.asDiagonal();
 
   H_.setZero();
@@ -98,12 +110,19 @@ bool EKF::gateChiSquare3(const Eigen::Vector3d &z, const Eigen::Matrix3d &S, con
 }
 
 bool EKF::updateWithGPSMeasurements(std::vector<Eigen::Matrix<double, 6, 1>> gps_data) {
+  auto reject = [this](const char *reason) {
+    last_gps_kind_ = GpsUpdateKind::Rejected;
+    logger_->warn("GPS innovation rejected: {} — update skipped", reason);
+    return false;
+  };
   if (!is_running_) {
     logger_->warn("EKF::updateWithGPSMeasurements - EKF not running yet");
+    last_gps_kind_ = GpsUpdateKind::Rejected;
     return false;
   }
   if (gps_data.empty()) {
     logger_->warn("EKF::updateWithGPSMeasurements - Got empty GPS data");
+    last_gps_kind_ = GpsUpdateKind::Rejected;
     return false;
   }
 
@@ -139,34 +158,86 @@ bool EKF::updateWithGPSMeasurements(std::vector<Eigen::Matrix<double, 6, 1>> gps
   Eigen::MatrixXd P = ins_error_state_covariance_;
   logger_->debug("EKF::updateWithGPSMeasurements - ins_error_state_covariance:\n{}", ins_error_state_covariance_);
 
-  // Fix-plan step 3 (no-regret part): joint-only GPS semantics with the
-  // coupled chi^2(6) gate, now FAIL-CLOSED (same convention as
-  // gateChiSquare3): a non-positive-definite S (diverged P) or a
-  // non-finite statistic rejects before any correction runs — state and
-  // P untouched. Partial GPS dispatch (both directions) is deferred to
-  // fix-plan step 4 together with the defect-2 covariance-units fix:
-  // measured at step 3, partial updates in either direction are unsafe
-  // at the current corrupt P units — velocity-only rows drag position
-  // through the p-v cross-covariance and the position gate locks shut
-  // (0069 max excursion 82.8 m -> 13,550 km; 26-12-26/0021 391 m ->
-  // 17,578 km), position-only rows drag velocity (0020 between-fix
-  // polyline max 102 -> 217 m; already-diverged sessions worse).
+  // --- Gate 1 (fix-plan step 4): the coupled chi^2(6) joint gate, unchanged
+  // semantics — every row it admitted before step 4 is still admitted as a
+  // JOINT correction (dispatch below only runs when this gate rejects, so
+  // acceptance is a strict superset of the joint-only behavior). Fail-closed
+  // as before: a non-positive-definite S (diverged P) rejects before ANY
+  // correction — dispatch must not run on a P whose 6-DOF block is not
+  // positive definite either (an indefinite S implies at least one suspect
+  // block; the marginal gates below would then be gating on garbage).
   Eigen::MatrixXd S = H_ * P * H_.transpose() + R_;
   constexpr double chi_sq_threshold_6dof = 18.0;  // χ²(6) at 99.38% CL
+  // One factorization serves both the gate statistic and — on the joint
+  // path below — the gain solve (no explicit S.inverse(), same as the
+  // partial path in updatePartialState).
+  Eigen::LLT<Eigen::MatrixXd> llt(S);
   {
-    Eigen::LLT<Eigen::MatrixXd> llt(S);
     if (llt.info() != Eigen::Success) {
-      logger_->warn("GPS innovation rejected: S not positive definite (diverged covariance) — update skipped");
-      return false;
+      return reject("S not positive definite (diverged covariance)");
     }
     double mahalanobis_sq = z.transpose() * llt.solve(z);
-    if (!std::isfinite(mahalanobis_sq) || mahalanobis_sq > chi_sq_threshold_6dof) {
-      logger_->warn("GPS innovation rejected: d²={:.1f} > threshold={:.1f} (or non-finite) — update skipped", mahalanobis_sq,
-                    chi_sq_threshold_6dof);
-      return false;
+    if (!std::isfinite(mahalanobis_sq)) {
+      return reject("non-finite joint statistic");
+    }
+    if (mahalanobis_sq > chi_sq_threshold_6dof) {
+      logger_->warn("GPS innovation rejected: d²={:.1f} > threshold={:.1f} — "
+                    "evaluating partial dispatch (fix-plan step 4)",
+                    mahalanobis_sq, chi_sq_threshold_6dof);
+      // --- Gate 2: the two fail-closed chi^2(3) marginals decide the
+      // dispatch. Exactly one block good → apply that block's update
+      // through updatePartialState (H selects the block, R is the block's
+      // 3x3, chi^2(3) gate re-checked there against the refreshed state).
+      // Both good → the coupled statistic is over the 6-DOF threshold
+      // anyway (cross-block inconsistency the marginals cannot see) →
+      // reject fail-closed, no partial application. Both bad → reject.
+      Eigen::LLT<Eigen::Matrix3d> llt_pos, llt_vel;
+      double d2_pos = 0.0, d2_vel = 0.0;
+      const bool pos_pass = gateChiSquare3(
+          z.head<3>(), P.topLeftCorner<3, 3>() + R_.topLeftCorner<3, 3>(),
+          "GPS position", llt_pos, d2_pos);
+      const bool vel_pass = gateChiSquare3(
+          z.tail<3>(), P.block<3, 3>(3, 3) + R_.block<3, 3>(3, 3),
+          "GPS velocity", llt_vel, d2_vel);
+      if (pos_pass == vel_pass) {
+        return reject(pos_pass
+                          ? "both marginals pass but the coupled statistic "
+                            "is over the chi^2(6) threshold (cross-block "
+                            "inconsistency)"
+                          : "both marginal gates rejected the fix");
+      }
+      if (pos_pass) {
+        // Position-only: the velocity block failed its gate, so the state
+        // velocity (and with it the course the azimuth heuristic would
+        // force-inject) is the suspect quantity — heading injection off.
+        Eigen::Matrix<double, 3, 15> H_pos =
+            Eigen::Matrix<double, 3, 15>::Zero();
+        H_pos.block<3, 3>(0, 0) = Eigen::Matrix3d::Identity();
+        const bool applied =
+            updatePartialState(H_pos, R_.topLeftCorner<3, 3>(),
+                               Eigen::Vector3d(gps_data_mean.head<3>()),
+                               /*allow_azimuth=*/false, "GPS position-only");
+        last_gps_kind_ =
+            applied ? GpsUpdateKind::PositionOnly : GpsUpdateKind::Rejected;
+        return applied;
+      }
+      // Velocity-only: the velocity block just passed its gate, so the
+      // state course is trustworthy — azimuth/course injection allowed
+      // (same rule as a GPS velocity row in the joint path).
+      Eigen::Matrix<double, 3, 15> H_vel = Eigen::Matrix<double, 3, 15>::Zero();
+      H_vel.block<3, 3>(0, 3) = Eigen::Matrix3d::Identity();
+      const bool applied = updatePartialState(
+          H_vel, R_.block<3, 3>(3, 3), Eigen::Vector3d(gps_data_mean.tail<3>()),
+          /*allow_azimuth=*/true, "GPS velocity-only");
+      last_gps_kind_ =
+          applied ? GpsUpdateKind::VelocityOnly : GpsUpdateKind::Rejected;
+      return applied;
     }
   }
-  Eigen::MatrixXd K = P * H_.transpose() * S.inverse();
+  last_gps_kind_ = GpsUpdateKind::Joint;
+  // K = P·Hᵀ·S⁻¹ from the gate's factorization: (S⁻¹·H·P)ᵀ — identical
+  // to P·Hᵀ·S⁻¹ for symmetric S/P, solved instead of inverted.
+  Eigen::MatrixXd K = llt.solve(H_ * P).transpose();
   logger_->debug("EKF::updateWithGPSMeasurements - K:\n{}", K);
 
   // Azimuth alignment: force-inject the heading error as the difference
@@ -196,10 +267,22 @@ bool EKF::updateWithGPSMeasurements(std::vector<Eigen::Matrix<double, 6, 1>> gps
   }
   logger_->debug("EKF::updateWithGPSMeasurements - z: {}", z.transpose());
 
-  // Correction step
+  // Correction step — JOSEPH form (fix-plan step 4, applied uniformly to
+  // every update path: joint, position-only, velocity-only, ZUPT):
+  //   P⁺ = (I − K·H)·P·(I − K·H)ᵀ + K·R·Kᵀ
+  // which is algebraically (I − K·H)·P for the exact gain K = P·Hᵀ·S⁻¹
+  // but stays symmetric positive semi-definite under the rounded LLT
+  // solve, unlike the bare (I − K·H)·P. Explicit symmetrization removes
+  // the last asymmetric rounding.
   fixed_error_state_ = ins_error_state_ + K * (z - H_ * ins_error_state_);
   logger_->debug("EKF::updateWithGPSMeasurements - fixed_error_state: {}", fixed_error_state_.transpose());
-  fixed_error_state_covariance_ = (Eigen::Matrix<double, 15, 15>::Identity() - K * H_) * P;
+  {
+    const Eigen::Matrix<double, 15, 15> i_kh =
+        Eigen::Matrix<double, 15, 15>::Identity() - K * H_;
+    Eigen::Matrix<double, 15, 15> p_new =
+        i_kh * P * i_kh.transpose() + K * R_ * K.transpose();
+    fixed_error_state_covariance_ = 0.5 * (p_new + p_new.transpose()).eval();
+  }
   // Position correction
   std::get<0>(fixed_navigation_state_) = std::get<0>(ins_navigation_state_) - fixed_error_state_.segment<3>(0);
   // Velocity correction
@@ -310,10 +393,19 @@ bool EKF::updatePartialState(const Eigen::MatrixXd &H, const Eigen::Matrix3d &R_
 
   // Correction step — same structure as the joint GPS update: the full
   // error-state correction (cross-covariance spreads the block's
-  // information into the unmeasured states), covariance update consistent
-  // with THIS H ((I − K·H)·P; Joseph form is fix-plan step 4).
+  // information into the unmeasured states), JOSEPH-form covariance
+  // update consistent with THIS H and THIS block's R:
+  //   P⁺ = (I − K·H)·P·(I − K·H)ᵀ + K·R_block·Kᵀ  (+ symmetrization)
+  // — fix-plan step 4 applies Joseph uniformly across joint,
+  // position-only, velocity-only and ZUPT updates (this function is the
+  // shared core of all four partial paths).
   fixed_error_state_ = ins_error_state_ + K * (z - H * ins_error_state_);
-  fixed_error_state_covariance_ = (Eigen::Matrix<double, 15, 15>::Identity() - K * H) * P;
+  {
+    const Eigen::MatrixXd i_kh = Eigen::MatrixXd::Identity(15, 15) - K * H;
+    Eigen::MatrixXd p_new =
+        i_kh * P * i_kh.transpose() + K * R_block * K.transpose();
+    fixed_error_state_covariance_ = 0.5 * (p_new + p_new.transpose()).eval();
+  }
   // Position correction (cross-covariance only when H selects δv)
   std::get<0>(fixed_navigation_state_) = std::get<0>(ins_navigation_state_) - fixed_error_state_.segment<3>(0);
   // Velocity correction (cross-covariance only when H selects δp)
@@ -361,9 +453,9 @@ bool EKF::updateWithVelocityMeasurement(Eigen::Vector3d velocity, const Eigen::M
   // Generic NED-velocity measurement update: H selects ONLY the velocity
   // error states (rows 3..5), R is the per-call velocity-only 3x3
   // covariance, gate at CHI_SQ_3DOF. Used by the thin ZUPT wrapper
-  // below; the GPS partial dispatch (both directions) is deferred to
-  // fix-plan step 4 with the defect-2 units fix (see
-  // updateWithGPSMeasurements).
+  // below AND by the GPS velocity-only dispatch branch of
+  // updateWithGPSMeasurements (fix-plan step 4 — both directions of the
+  // partial GPS dispatch live there).
   Eigen::Matrix<double, 3, 15> H = Eigen::Matrix<double, 3, 15>::Zero();
   H.block<3, 3>(0, 3) = Eigen::Matrix3d::Identity();
   return updatePartialState(H, R_velocity, velocity, allow_heading_injection, "Velocity measurement");

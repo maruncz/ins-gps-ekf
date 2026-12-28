@@ -264,8 +264,8 @@ Main filter class. All public methods are thread-safe for reading state.
 | `void setInitialState(Vector3d p_0, Vector3d v_0, Matrix3d T_0)` | Set initial navigation state. `p_0` = [latitude (rad), longitude (rad), altitude (m)], `v_0` = NED velocity (m/s), `T_0` = body-to-nav DCM. |
 | `void start()` | Start the filter (resets the clock). Must be called before feeding measurements. |
 | `void updateWithInertialMeasurement(Vector3d data, Type type)` | Feed an IMU sample. `type` is `ACCELEROMETER` (m/s<sup>2</sup>, body frame) or `GYRO` (rad/s, body frame). |
-| `bool updateWithGPSMeasurements(vector<Matrix<double,6,1>> gps_data)` | Feed one or more GPS fixes. Each 6&times;1 vector: [lat (rad), lon (rad), alt (m), v_N, v_E, v_D] (m/s). Multiple fixes are averaged. **Joint-only semantics** (fix-plan step 3 kept the no-regret parts): the coupled χ²(6) gate at 18.0 decides on the full 6-DOF innovation, fail-closed — a non-positive-definite innovation covariance or a non-finite statistic rejects before any correction runs (state/P untouched). Partial GPS dispatch (both directions) is deferred to fix-plan step 4 together with the consuming repo's defect-2 covariance-units fix: measured at step 3, partial updates in either direction are unsafe at the current corrupt P units. Returns `true` iff the joint correction was applied; `false` if the filter is not running, the input is empty, or the gate rejected. |
-| `bool updateWithVelocityMeasurement(Vector3d velocity, const Matrix3d &R_velocity, bool allow_heading_injection = true)` | Generic 3-DOF NED-velocity update: measurement = `velocity`, H selects only the velocity error states, per-call velocity-only 3&times;3 R, fail-closed χ²(3) gate at `CHI_SQ_3DOF`, cross-covariance position/attitude injection. Used by the ZUPT wrapper below (ZUPT is a velocity-only measurement from a different, confirmed-stop-authorized source — not the deferred GPS partial dispatch). |
+| `bool updateWithGPSMeasurements(vector<Matrix<double,6,1>> gps_data)` | Feed one or more GPS fixes. Each 6&times;1 vector: [lat (rad), lon (rad), alt (m), v_N, v_E, v_D] (m/s). Multiple fixes are averaged. **Joint-first semantics with partial dispatch** (fix-plan step 4): the coupled χ²(6) gate at 18.0 runs first on the full 6-DOF innovation, fail-closed — a non-positive-definite innovation covariance or a non-finite statistic rejects before any correction runs (state/P untouched), and dispatch never runs on such a P. A pass applies the joint correction. When the joint gate rejects on its STATISTIC, the two fail-closed χ²(3) = `CHI_SQ_3DOF` marginals dispatch: position passes / velocity fails → position-only update, velocity passes / position fails → velocity-only update (both via `updatePartialState`); both fail — or both pass while the coupled statistic is still over threshold — → rejected fail-closed. Every row the joint gate admitted before step 4 is still a joint correction (acceptance is a strict superset). Returns `true` iff ANY correction was applied; `false` if the filter is not running, the input is empty, or no branch applied. The branch is reported by `lastGpsUpdateKind()`. |
+| `bool updateWithVelocityMeasurement(Vector3d velocity, const Matrix3d &R_velocity, bool allow_heading_injection = true)` | Generic 3-DOF NED-velocity update: measurement = `velocity`, H selects only the velocity error states, per-call velocity-only 3&times;3 R, fail-closed χ²(3) gate at `CHI_SQ_3DOF`, cross-covariance position/attitude injection. Used by the ZUPT wrapper below (ZUPT is a velocity-only measurement from a different, confirmed-stop-authorized source — not GPS cross-correlation) and by the GPS velocity-only dispatch branch of `updateWithGPSMeasurements`. |
 | `bool updateWithZuptVelocity(Vector3d velocity, const Matrix3d &R_velocity)` | Thin ZUPT wrapper over `updateWithVelocityMeasurement` (heading/course injection disabled — a zero-velocity measurement carries no course). `R_velocity` is the 3&times;3 velocity-only covariance; fails closed (returns `false`, state/P untouched) on a non-positive-definite innovation covariance or a non-finite statistic. Entry-refreshes state/covariance like the GPS update (safe back-to-back GPS→ZUPT). Returns `true` iff the correction was applied. |
 | `void setQMatrix(const MatrixXd &Q)` | Set process noise covariance (15&times;15). |
 | `void setRMatrix(const MatrixXd &R)` | Set measurement noise covariance (6&times;6). |
@@ -280,6 +280,19 @@ Main filter class. All public methods are thread-safe for reading state.
 ### `EKF_INS::Type`
 
 Enum: `ACCELEROMETER`, `GYRO`.
+
+### `EKF_INS::GpsUpdateKind` (fix-plan step 4)
+
+Enum: `Rejected` (no correction applied, state/P untouched), `Joint`
+(coupled χ²(6) gate passed, full 6-DOF correction), `PositionOnly`
+(joint gate rejected on its statistic, the position marginal passed and
+the velocity marginal failed → position-only fallback update),
+`VelocityOnly` (mirror case). Reported by `EKF::lastGpsUpdateKind()` —
+the branch of the most recent `updateWithGPSMeasurements` call
+(`Rejected` before any call) — and exported by the consuming repo's
+`--diag` sidecar as `gps_update_kind` (`gpsUpdateKindName()` gives the
+stable lowercase name). `gps_accepted` (the bool return) is true iff
+ANY correction was applied.
 
 ### `EKF_INS::Utils`
 
