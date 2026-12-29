@@ -1,0 +1,60 @@
+---
+Checks: >
+  -*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-signed-bitwise,
+  cert-*,
+  -cert-dcl21-cpp,
+  clang-*,
+  cppcoreguidelines-*,
+  -cppcoreguidelines-avoid-non-const-global-variables,
+  -cppcoreguidelines-non-private-member-variables-in-classes,
+  -cppcoreguidelines-owning-memory,
+  -cppcoreguidelines-pro-bounds-array-to-pointer-decay,
+  -cppcoreguidelines-pro-bounds-avoid-unchecked-container-access,
+  -cppcoreguidelines-pro-bounds-constant-array-index,
+  -cppcoreguidelines-pro-bounds-pointer-arithmetic,
+  hicpp-exception-baseclass,
+  hicpp-multiway-paths-covered,
+  llvm-namespace-comment,
+  misc-*,
+  -misc-non-private-member-variables-in-classes,
+  modernize-*,
+  -modernize-use-trailing-return-type,
+  performance-*,
+  readability-*,
+  -readability-function-cognitive-complexity,
+  -readability-identifier-length,
+  -readability-else-after-return,
+  -readability-implicit-bool-conversion,
+  -readability-identifier-naming,
+  -readability-math-missing-parentheses,
+  -readability-trailing-comma,
+  -readability-redundant-access-specifiers,
+  -readability-redundant-lambda-parameter-list
+
+# bugprone-signed-bitwise disabled: Qt flag enums (Qt::Align*, Qt::Text*) are
+# non-negative ints by contract; OR-ing them is the idiomatic Qt paint pattern.
+# cppcoreguidelines-pro-bounds-avoid-unchecked-container-access disabled: ~20 of
+# the sites are API-mandated operator[] (QJsonObject insert-or-assign writes,
+# map insert-or-update, regex match_results) with no bounds-checked alternative.
+# cppcoreguidelines-owning-memory disabled: all sites are correct ownership
+# transfers into Qt's parent tree or owning containers (QCache::insert, addTab,
+# QListWidgetItem); the check cannot model Qt parent-child ownership.
+CheckOptions:
+  - { key: hicpp-multiway-paths-covered.WarnOnMissingElse, value: true }
+  - { key: modernize-use-scoped-lock.WarnOnSingleLocks, value: false}
+  - { key: readability-identifier-naming.ClassCase, value: CamelCase }
+  - { key: readability-identifier-naming.StructCase, value: CamelCase }
+  - { key: readability-identifier-naming.FunctionCase, value: camelBack }
+  - { key: readability-identifier-naming.MemberCase, value: lower_case }
+  - { key: readability-identifier-naming.VariableCase, value: lower_case }
+  - { key: readability-identifier-naming.ConstantCase, value: UPPER_CASE }
+  - { key: readability-identifier-naming.GlobalConstantCase, value: UPPER_CASE }
+  - { key: readability-identifier-naming.StaticConstantCase, value: UPPER_CASE }
+  - { key: readability-identifier-naming.EnumCase, value: CamelCase }
+  - { key: readability-identifier-naming.EnumConstantCase, value: UPPER_CASE }
+  - { key: readability-identifier-naming.MacroDefinitionCase, value: UPPER_CASE }
+  - { key: readability-identifier-naming.TypedefCase, value: CamelCase }
+ 

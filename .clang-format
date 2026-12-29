@@ -1,0 +1,13 @@
+# ins-gps-ekf: LLVM base plus two overrides. Chosen for a minimal rule set —
+# this codebase had no formatting rules, so oddities are accidents rather than
+# intent and are not worth preserving rule by rule.
+#   AccessModifierOffset -1 matches 10 of the 12 access-modifier sites (LLVM
+#     default is -2, which fits only the 2 outliers in Tracking.h).
+#   ColumnLimit 120 bounds future lines; the longest existing line is 150 and
+#     no line was written with a limit in mind.
+# Measured cost against upstream c710b03: 195 changed lines, 167 of them
+# whitespace-only joins/re-breaks. Wrapping is not reduced by this style at a
+# fixed ColumnLimit — see the tuning notes in the consuming repo.
+BasedOnStyle: LLVM
+AccessModifierOffset: -1
+ColumnLimit: 120
