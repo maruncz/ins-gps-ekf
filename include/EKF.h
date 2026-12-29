@@ -204,7 +204,8 @@ class EKF {
 
   Eigen::VectorXd fixed_error_state_, ins_error_state_, current_error_state_;
   Eigen::MatrixXd fixed_error_state_covariance_, ins_error_state_covariance_, current_state_covariance_;
-  std::tuple<Eigen::Vector3d, Eigen::Vector3d, Eigen::Matrix3d> ins_navigation_state_, fixed_navigation_state_, current_navigation_state_;
+  std::tuple<Eigen::Vector3d, Eigen::Vector3d, Eigen::Matrix3d> ins_navigation_state_, fixed_navigation_state_,
+      current_navigation_state_;
   double azimuth_;
 
   Eigen::MatrixXd Q_;

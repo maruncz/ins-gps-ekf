@@ -6,9 +6,7 @@
 
 namespace EKF_INS {
 ErrorState::ErrorState(std::shared_ptr<EKF_INS::NavigationState> navigation_state_ptr, bool use_azimuth_alignment)
-    : navigation_state_ptr_(navigation_state_ptr),
-      use_azimuth_alignment_(use_azimuth_alignment),
-      delta_x_(15),
+    : navigation_state_ptr_(navigation_state_ptr), use_azimuth_alignment_(use_azimuth_alignment), delta_x_(15),
       F_(15, 15) {
   resetErrorState();
   // Eigen fixed-size members are uninitialized by default — zero these so the
@@ -51,14 +49,13 @@ void ErrorState::integrateState(double dt) {
     // Guard: without a previous sample the threshold comparison below read
     // uninitialized memory (garbage branch corrupted epsilon_n_(d), the
     // heading error — root cause of nondeterministic 180° attitude flips).
-    if (has_last_f_bi_n_
-        && ((std::abs(current_f_bi_n_(n) - last_f_bi_n_(n)) >= acceleration_threshold_)
-            || (std::abs(current_f_bi_n_(e) - last_f_bi_n_(e)) >= acceleration_threshold_))) {
+    if (has_last_f_bi_n_ && ((std::abs(current_f_bi_n_(n) - last_f_bi_n_(n)) >= acceleration_threshold_) ||
+                             (std::abs(current_f_bi_n_(e) - last_f_bi_n_(e)) >= acceleration_threshold_))) {
       double delta_azimuth =
-          -((delta_v_dot_n_(e) * current_f_bi_n_(n) - delta_v_dot_n_(n) * current_f_bi_n_(e) + Utils::g * epsilon_n_(n) * current_f_bi_n_(n)
-              + Utils::g * epsilon_n_(e) * current_f_bi_n_(e))
-              / (current_f_bi_n_(n) * current_f_bi_n_(n) + current_f_bi_n_(e) * current_f_bi_n_(e)));
-//      std::cout << "Changing epsilon_n_(d) from : " << epsilon_n_(d) << " to: " << delta_azimuth << std::endl;
+          -((delta_v_dot_n_(e) * current_f_bi_n_(n) - delta_v_dot_n_(n) * current_f_bi_n_(e) +
+             Utils::g * epsilon_n_(n) * current_f_bi_n_(n) + Utils::g * epsilon_n_(e) * current_f_bi_n_(e)) /
+            (current_f_bi_n_(n) * current_f_bi_n_(n) + current_f_bi_n_(e) * current_f_bi_n_(e)));
+      //      std::cout << "Changing epsilon_n_(d) from : " << epsilon_n_(d) << " to: " << delta_azimuth << std::endl;
       epsilon_n_(d) = delta_azimuth;
     }
     last_f_bi_n_ = current_f_bi_n_;
@@ -96,17 +93,18 @@ Eigen::Matrix3d ErrorState::Fre() { return Eigen::Matrix3d::Zero(); }
 
 Eigen::Matrix3d ErrorState::Fvr() {
   Eigen::Matrix3d Fvr_ = Eigen::Matrix3d::Zero();
-  Fvr_(0, 0) = -2 * v_n_(e) * Utils::omega_ei * std::cos(p_n_(phi))
-      - std::pow(v_n_(e), 2) / ((Utils::Rn(p_n_(phi)) + p_n_(h)) * std::pow(std::cos(p_n_(phi)), 2));
-  Fvr_(0, 2) = -v_n_(d) * v_n_(n) / std::pow(Utils::Rm(p_n_(phi)) + p_n_(h), 2)
-      + std::pow(v_n_(e), 2) * std::tan(p_n_(phi)) / std::pow(Utils::Rn(p_n_(phi)) + p_n_(h), 2);
-  Fvr_(1, 0) = 2 * Utils::omega_ei * (-v_n_(d) * std::sin(p_n_(phi)) + v_n_(n) * std::cos(p_n_(phi)))
-      + v_n_(n) * v_n_(e) / ((Utils::Rn(p_n_(phi)) + p_n_(h)) * std::pow(std::cos(p_n_(phi)), 2));
-  Fvr_(1, 2) = -v_n_(d) * v_n_(e) / std::pow(Utils::Rn(p_n_(phi)) + p_n_(h), 2)
-      - v_n_(n) * v_n_(e) * std::tan(p_n_(phi)) / std::pow(Utils::Rn(p_n_(phi)) + p_n_(h), 2);
+  Fvr_(0, 0) = -2 * v_n_(e) * Utils::omega_ei * std::cos(p_n_(phi)) -
+               std::pow(v_n_(e), 2) / ((Utils::Rn(p_n_(phi)) + p_n_(h)) * std::pow(std::cos(p_n_(phi)), 2));
+  Fvr_(0, 2) = -v_n_(d) * v_n_(n) / std::pow(Utils::Rm(p_n_(phi)) + p_n_(h), 2) +
+               std::pow(v_n_(e), 2) * std::tan(p_n_(phi)) / std::pow(Utils::Rn(p_n_(phi)) + p_n_(h), 2);
+  Fvr_(1, 0) = 2 * Utils::omega_ei * (-v_n_(d) * std::sin(p_n_(phi)) + v_n_(n) * std::cos(p_n_(phi))) +
+               v_n_(n) * v_n_(e) / ((Utils::Rn(p_n_(phi)) + p_n_(h)) * std::pow(std::cos(p_n_(phi)), 2));
+  Fvr_(1, 2) = -v_n_(d) * v_n_(e) / std::pow(Utils::Rn(p_n_(phi)) + p_n_(h), 2) -
+               v_n_(n) * v_n_(e) * std::tan(p_n_(phi)) / std::pow(Utils::Rn(p_n_(phi)) + p_n_(h), 2);
   Fvr_(2, 0) = 2 * v_n_(e) * Utils::omega_ei * std::sin(p_n_(phi));
-  Fvr_(2, 2) = std::pow(v_n_(n), 2) / std::pow(Utils::Rm(p_n_(phi)) + p_n_(h), 2) + std::pow(v_n_(e), 2) / std::pow(Utils::Rn(p_n_(phi)) + p_n_(h), 2)
-      - 2 * Utils::g / (Utils::Re + p_n_(h));
+  Fvr_(2, 2) = std::pow(v_n_(n), 2) / std::pow(Utils::Rm(p_n_(phi)) + p_n_(h), 2) +
+               std::pow(v_n_(e), 2) / std::pow(Utils::Rn(p_n_(phi)) + p_n_(h), 2) -
+               2 * Utils::g / (Utils::Re + p_n_(h));
 
   return Fvr_;
 }
@@ -114,11 +112,15 @@ Eigen::Matrix3d ErrorState::Fvr() {
 Eigen::Matrix3d ErrorState::Fvv() {
   Eigen::Matrix3d Fvv_ = Eigen::Matrix3d::Zero();
   Fvv_(0, 0) = v_n_(d) / (Utils::Rm(p_n_(phi)) + p_n_(h));
-  Fvv_(0, 1) = -2 * v_n_(e) * std::tan(p_n_(phi)) / (Utils::Rn(p_n_(phi)) + p_n_(h)) - 2 * Utils::omega_ei * std::sin(p_n_(phi));
+  Fvv_(0, 1) =
+      -2 * v_n_(e) * std::tan(p_n_(phi)) / (Utils::Rn(p_n_(phi)) + p_n_(h)) - 2 * Utils::omega_ei * std::sin(p_n_(phi));
   Fvv_(0, 2) = v_n_(n) / (Utils::Rm(p_n_(phi)) + p_n_(h));
-  Fvv_(1, 0) = 2 * Utils::omega_ei * std::sin(p_n_(phi)) + v_n_(e) * std::tan(p_n_(phi)) / (Utils::Rn(p_n_(phi)) + p_n_(h));
-  Fvv_(1, 1) = v_n_(d) / (Utils::Rn(p_n_(phi)) + p_n_(h)) + v_n_(n) * std::tan(p_n_(phi)) / (Utils::Rn(p_n_(phi)) + p_n_(h));
-  Fvv_(1, 2) = 2 * Utils::omega_ei * std::cos(p_n_(phi)) + v_n_(e) * std::tan(p_n_(phi)) / (Utils::Rn(p_n_(phi)) + p_n_(h));
+  Fvv_(1, 0) =
+      2 * Utils::omega_ei * std::sin(p_n_(phi)) + v_n_(e) * std::tan(p_n_(phi)) / (Utils::Rn(p_n_(phi)) + p_n_(h));
+  Fvv_(1, 1) =
+      v_n_(d) / (Utils::Rn(p_n_(phi)) + p_n_(h)) + v_n_(n) * std::tan(p_n_(phi)) / (Utils::Rn(p_n_(phi)) + p_n_(h));
+  Fvv_(1, 2) =
+      2 * Utils::omega_ei * std::cos(p_n_(phi)) + v_n_(e) * std::tan(p_n_(phi)) / (Utils::Rn(p_n_(phi)) + p_n_(h));
   Fvv_(2, 0) = -2 * v_n_(n) / (Utils::Rm(p_n_(phi)) + p_n_(h));
   Fvv_(2, 1) = -2 * Utils::omega_ei * std::cos(p_n_(phi)) - 2 * v_n_(e) / (Utils::Rn(p_n_(phi)) + p_n_(h));
 
@@ -138,7 +140,8 @@ Eigen::Matrix3d ErrorState::Fer() {
   Fer_(0, 0) = Utils::omega_ei * std::sin(p_n_(phi));
   Fer_(0, 2) = v_n_(e) / std::pow(Utils::Rn(p_n_(phi)) + p_n_(h), 2);
   Fer_(1, 2) = -v_n_(n) / std::pow(Utils::Rm(p_n_(phi)) + p_n_(h), 2);
-  Fer_(2, 0) = Utils::omega_ei * std::cos(p_n_(phi)) + v_n_(e) / ((Utils::Rn(p_n_(phi)) + p_n_(h)) * std::pow(std::cos(p_n_(phi)), 2));
+  Fer_(2, 0) = Utils::omega_ei * std::cos(p_n_(phi)) +
+               v_n_(e) / ((Utils::Rn(p_n_(phi)) + p_n_(h)) * std::pow(std::cos(p_n_(phi)), 2));
   Fer_(2, 2) = -v_n_(e) * std::tan(p_n_(phi)) / std::pow(Utils::Rn(p_n_(phi)) + p_n_(h), 2);
 
   return Fer_;
@@ -173,11 +176,10 @@ void ErrorState::getNavigationState() {
 }
 
 Eigen::MatrixXd ErrorState::F() {
-  F_ << Frr(), Frv(), Fre(), Eigen::Matrix3d::Zero(), Eigen::Matrix3d::Zero(),
-      Fvr(), Fvv(), Fve(), T_bn_, Eigen::Matrix3d::Zero(),
-      Fer(), Fev(), Fee(), Eigen::Matrix3d::Zero(), T_bn_,
-      Eigen::Matrix3d::Zero(), Eigen::Matrix3d::Zero(), Eigen::Matrix3d::Zero(), Fa(), Eigen::Matrix3d::Zero(),
-      Eigen::Matrix3d::Zero(), Eigen::Matrix3d::Zero(), Eigen::Matrix3d::Zero(), Eigen::Matrix3d::Zero(), Fg();
+  F_ << Frr(), Frv(), Fre(), Eigen::Matrix3d::Zero(), Eigen::Matrix3d::Zero(), Fvr(), Fvv(), Fve(), T_bn_,
+      Eigen::Matrix3d::Zero(), Fer(), Fev(), Fee(), Eigen::Matrix3d::Zero(), T_bn_, Eigen::Matrix3d::Zero(),
+      Eigen::Matrix3d::Zero(), Eigen::Matrix3d::Zero(), Fa(), Eigen::Matrix3d::Zero(), Eigen::Matrix3d::Zero(),
+      Eigen::Matrix3d::Zero(), Eigen::Matrix3d::Zero(), Eigen::Matrix3d::Zero(), Fg();
 
   return F_;
 }

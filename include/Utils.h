@@ -6,20 +6,15 @@
 #define EKF_INS_UTILS_H
 
 #include <Eigen/Eigen>
-#include <math.h>
 #include <iostream>
+#include <math.h>
 
 namespace EKF_INS {
 class Utils {
  public:
-  static inline double Rm(double phi) {
-    return (Re * (1 - e2) /
-        std::pow(1 - e2 * std::pow(std::sin(phi), 2), 1.5));
-  }
+  static inline double Rm(double phi) { return (Re * (1 - e2) / std::pow(1 - e2 * std::pow(std::sin(phi), 2), 1.5)); }
 
-  static inline double Rn(double phi) {
-    return (Re / std::sqrt(1 - e2 * std::pow(std::sin(phi), 2)));
-  }
+  static inline double Rn(double phi) { return (Re / std::sqrt(1 - e2 * std::pow(std::sin(phi), 2))); }
 
   static void toSkewSymmetricMatrix(Eigen::Matrix3d &M, Eigen::Vector3d &v) {
     M << 0, -v(2), v(1), v(2), 0, -v(0), -v(1), v(0), 0;
@@ -32,13 +27,9 @@ class Utils {
     return x;
   }
 
-  static inline double degreeToRadian(double x) {
-    return constrainAngleDegree(x) * M_PI / 180.0;
-  }
+  static inline double degreeToRadian(double x) { return constrainAngleDegree(x) * M_PI / 180.0; }
 
-  static inline double radianToDegree(double x) {
-    return x * 180.0 / M_PI;
-  }
+  static inline double radianToDegree(double x) { return x * 180.0 / M_PI; }
 
   static Eigen::Vector3d toEulerAngles(Eigen::Matrix3d T) {
     Eigen::Vector3d eulerAngles;
@@ -52,15 +43,13 @@ class Utils {
   // atan2 on the first two elements of the first column is continuous and
   // branch-free (matches Utils::toRotationMatrix with roll=pitch=0, i.e.
   // T = Rz(yaw)).
-  static inline double yawFromDcm(const Eigen::Matrix3d &T) {
-    return std::atan2(T(1, 0), T(0, 0));
-  }
+  static inline double yawFromDcm(const Eigen::Matrix3d &T) { return std::atan2(T(1, 0), T(0, 0)); }
 
   static Eigen::Matrix3d toRotationMatrix(Eigen::Vector3d eulerAngles) {
     Eigen::Matrix3d M;
-    M = Eigen::AngleAxisd(eulerAngles(ROLL), Eigen::Vector3d::UnitX())
-        * Eigen::AngleAxisd(eulerAngles(PITCH), Eigen::Vector3d::UnitY())
-        * Eigen::AngleAxisd(eulerAngles(YAW), Eigen::Vector3d::UnitZ());
+    M = Eigen::AngleAxisd(eulerAngles(ROLL), Eigen::Vector3d::UnitX()) *
+        Eigen::AngleAxisd(eulerAngles(PITCH), Eigen::Vector3d::UnitY()) *
+        Eigen::AngleAxisd(eulerAngles(YAW), Eigen::Vector3d::UnitZ());
     return M;
   }
 
@@ -73,8 +62,7 @@ class Utils {
     return ned;
   }
 
-  template<class T>
-  static T calcMeanVector(const std::vector<T> &measurements) {
+  template <class T> static T calcMeanVector(const std::vector<T> &measurements) {
     T mean;
     mean.setZero();
     for (int n = 0; n < measurements.size(); ++n) {

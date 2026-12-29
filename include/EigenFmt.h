@@ -10,8 +10,7 @@ namespace fmt {
 
 namespace detail {
 
-template <typename T, typename = void>
-struct is_eigen : std::false_type {};
+template <typename T, typename = void> struct is_eigen : std::false_type {};
 
 template <typename T>
 struct is_eigen<T, std::enable_if_t<std::is_base_of_v<Eigen::EigenBase<std::remove_cv_t<T>>, std::remove_cv_t<T>>>>
@@ -20,9 +19,8 @@ struct is_eigen<T, std::enable_if_t<std::is_base_of_v<Eigen::EigenBase<std::remo
 } // namespace detail
 
 template <typename T, typename Char>
-struct formatter<T, Char, std::enable_if_t<detail::is_eigen<T>::value>>
-    : formatter<std::string> {
-  auto format(const T& mat, format_context& ctx) const {
+struct formatter<T, Char, std::enable_if_t<detail::is_eigen<T>::value>> : formatter<std::string> {
+  auto format(const T &mat, format_context &ctx) const {
     Eigen::IOFormat fmt(Eigen::StreamPrecision, Eigen::DontAlignCols, ", ", "\n", "[", "]");
     std::stringstream ss;
     ss << mat.format(fmt);

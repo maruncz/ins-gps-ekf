@@ -17,18 +17,15 @@ class EKF;
 
 class Tracking {
   friend class EKF;
-public:
+
+ public:
   Tracking(bool use_azimuth_alignment);
   void updateTrackingWithAccelerometer(Eigen::Vector3d f_bi_b);
   void updateTrackingWithGyro(Eigen::Vector3d omega_bi_b);
-  void setNavigationInitialState(const Eigen::Vector3d p,
-                                 const Eigen::Vector3d v,
-                                 const Eigen::Matrix3d T);
+  void setNavigationInitialState(const Eigen::Vector3d p, const Eigen::Vector3d v, const Eigen::Matrix3d T);
   auto getNavigationState() { return navigation_state_ptr_->getState(); }
   Eigen::VectorXd getErrorState() { return error_state_ptr_->getState(); }
-  Eigen::MatrixXd getErrorStateCovariance() {
-    return error_state_covariance_ptr_->getErrorStateCovariance();
-  }
+  Eigen::MatrixXd getErrorStateCovariance() { return error_state_covariance_ptr_->getErrorStateCovariance(); }
 
  protected:
   void setQMatrix(const Eigen::MatrixXd &Q);

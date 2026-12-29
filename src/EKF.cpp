@@ -22,8 +22,7 @@ EKF::EKF() : Q_(15, 15), R_(6, 6), H_(6, 15), is_running_(false), use_azimuth_al
     logger_->flush_on(spdlog::level::debug);
 
     logger_->info("Logging session has started");
-  }
-  catch (const spdlog::spdlog_ex &ex) {
+  } catch (const spdlog::spdlog_ex &ex) {
     std::cout << "Log initialization failed: " << ex.what() << std::endl;
   }
   tracker_ = std::make_unique<EKF_INS::Tracking>(use_azimuth_alignment_);
@@ -35,8 +34,7 @@ EKF::EKF() : Q_(15, 15), R_(6, 6), H_(6, 15), is_running_(false), use_azimuth_al
   // velocity, attitude and bias entries are already in state units.
   Eigen::VectorXd q_diag(15);
   const double m2_to_rad2 = 1.0 / (Utils::Re * Utils::Re);
-  q_diag << 0.01 * m2_to_rad2, 0.01 * m2_to_rad2, 0.01, 0.5, 0.5, 0.1, 0.3, 0.3,
-      0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3;
+  q_diag << 0.01 * m2_to_rad2, 0.01 * m2_to_rad2, 0.01, 0.5, 0.5, 0.1, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3;
   Q_ = q_diag.asDiagonal();
   tracker_->setQMatrix(Q_);
 
@@ -62,21 +60,20 @@ void EKF::updateWithInertialMeasurement(Eigen::Vector3d data, EKF_INS::Type type
     return;
   }
   switch (type) {
-    case ACCELEROMETER:
-      tracker_->updateTrackingWithAccelerometer(data);
-      break;
-    case GYRO:
-      tracker_->updateTrackingWithGyro(data);
-      break;
-    default:
-      logger_->error("EKF::updateWithInertialMeasurement - Can't accept this kind of measurement!");
+  case ACCELEROMETER:
+    tracker_->updateTrackingWithAccelerometer(data);
+    break;
+  case GYRO:
+    tracker_->updateTrackingWithGyro(data);
+    break;
+  default:
+    logger_->error("EKF::updateWithInertialMeasurement - Can't accept this kind of measurement!");
   }
   ins_navigation_state_ = tracker_->getNavigationState();
   ins_error_state_ = tracker_->getErrorState();
   ins_error_state_covariance_ = tracker_->getErrorStateCovariance();
   logger_->info("EKF::updateWithInertialMeasurement - p_n: {} v_n: {} T_n: {}",
-                std::get<0>(ins_navigation_state_).transpose(),
-                std::get<1>(ins_navigation_state_).transpose(),
+                std::get<0>(ins_navigation_state_).transpose(), std::get<1>(ins_navigation_state_).transpose(),
                 EKF_INS::Utils::toEulerAngles(std::get<2>(ins_navigation_state_)).transpose());
   // Set the most update state to provide
   {
@@ -277,32 +274,26 @@ bool EKF::updateWithGPSMeasurements(std::vector<Eigen::Matrix<double, 6, 1>> gps
       // reject fail-closed, no partial application. Both bad → reject.
       Eigen::LLT<Eigen::Matrix3d> llt_pos, llt_vel;
       double d2_pos = 0.0, d2_vel = 0.0;
-      const bool pos_pass = gateChiSquare3(
-          z.head<3>(), P.topLeftCorner<3, 3>() + R_.topLeftCorner<3, 3>(),
-          "GPS position", llt_pos, d2_pos);
-      const bool vel_pass = gateChiSquare3(
-          z.tail<3>(), P.block<3, 3>(3, 3) + R_.block<3, 3>(3, 3),
-          "GPS velocity", llt_vel, d2_vel);
+      const bool pos_pass = gateChiSquare3(z.head<3>(), P.topLeftCorner<3, 3>() + R_.topLeftCorner<3, 3>(),
+                                           "GPS position", llt_pos, d2_pos);
+      const bool vel_pass =
+          gateChiSquare3(z.tail<3>(), P.block<3, 3>(3, 3) + R_.block<3, 3>(3, 3), "GPS velocity", llt_vel, d2_vel);
       if (pos_pass == vel_pass) {
-        return reject(pos_pass
-                          ? "both marginals pass but the coupled statistic "
-                            "is over the chi^2(6) threshold (cross-block "
-                            "inconsistency)"
-                          : "both marginal gates rejected the fix");
+        return reject(pos_pass ? "both marginals pass but the coupled statistic "
+                                 "is over the chi^2(6) threshold (cross-block "
+                                 "inconsistency)"
+                               : "both marginal gates rejected the fix");
       }
       if (pos_pass) {
         // Position-only: the velocity block failed its gate, so the state
         // velocity (and with it the course the azimuth heuristic would
         // force-inject) is the suspect quantity — heading injection off.
-        Eigen::Matrix<double, 3, 15> H_pos =
-            Eigen::Matrix<double, 3, 15>::Zero();
+        Eigen::Matrix<double, 3, 15> H_pos = Eigen::Matrix<double, 3, 15>::Zero();
         H_pos.block<3, 3>(0, 0) = Eigen::Matrix3d::Identity();
         const bool applied =
-            updatePartialState(H_pos, R_.topLeftCorner<3, 3>(),
-                               Eigen::Vector3d(gps_data_mean.head<3>()),
+            updatePartialState(H_pos, R_.topLeftCorner<3, 3>(), Eigen::Vector3d(gps_data_mean.head<3>()),
                                /*allow_azimuth=*/false, "GPS position-only");
-        last_gps_kind_ =
-            applied ? GpsUpdateKind::PositionOnly : GpsUpdateKind::Rejected;
+        last_gps_kind_ = applied ? GpsUpdateKind::PositionOnly : GpsUpdateKind::Rejected;
         return applied;
       }
       // Velocity-only: the velocity block just passed its gate, so the
@@ -310,11 +301,9 @@ bool EKF::updateWithGPSMeasurements(std::vector<Eigen::Matrix<double, 6, 1>> gps
       // (same rule as a GPS velocity row in the joint path).
       Eigen::Matrix<double, 3, 15> H_vel = Eigen::Matrix<double, 3, 15>::Zero();
       H_vel.block<3, 3>(0, 3) = Eigen::Matrix3d::Identity();
-      const bool applied = updatePartialState(
-          H_vel, R_.block<3, 3>(3, 3), Eigen::Vector3d(gps_data_mean.tail<3>()),
-          /*allow_azimuth=*/true, "GPS velocity-only");
-      last_gps_kind_ =
-          applied ? GpsUpdateKind::VelocityOnly : GpsUpdateKind::Rejected;
+      const bool applied = updatePartialState(H_vel, R_.block<3, 3>(3, 3), Eigen::Vector3d(gps_data_mean.tail<3>()),
+                                              /*allow_azimuth=*/true, "GPS velocity-only");
+      last_gps_kind_ = applied ? GpsUpdateKind::VelocityOnly : GpsUpdateKind::Rejected;
       return applied;
     }
   }
@@ -333,7 +322,8 @@ bool EKF::updateWithGPSMeasurements(std::vector<Eigen::Matrix<double, 6, 1>> gps
     double course_heading = std::atan2(pos_vel_state(4), pos_vel_state(3));
     double ins_heading = Utils::yawFromDcm(std::get<2>(ins_navigation_state_));
     z_heading_ = std::remainder(ins_heading - course_heading, 2.0 * M_PI);
-    logger_->debug("vel: {} course_heading: {} ins_heading: {} z_heading_: {}", vel, course_heading, ins_heading, z_heading_);
+    logger_->debug("vel: {} course_heading: {} ins_heading: {} z_heading_: {}", vel, course_heading, ins_heading,
+                   z_heading_);
 
     // Ambiguity guard: if course and heading disagree by more than ~90°,
     // the difference is almost certainly a 180° flip (Euler branch noise
@@ -342,8 +332,7 @@ bool EKF::updateWithGPSMeasurements(std::vector<Eigen::Matrix<double, 6, 1>> gps
     if (std::abs(z_heading_) > M_PI / 2.0) {
       logger_->warn("Azimuth alignment blocked: heading/course disagree by {:.1f}° "
                     "(ins: {:.1f}°, course: {:.1f}°) — no heading injection",
-                    std::abs(z_heading_) * 180.0 / M_PI, ins_heading * 180.0 / M_PI,
-                    course_heading * 180.0 / M_PI);
+                    std::abs(z_heading_) * 180.0 / M_PI, ins_heading * 180.0 / M_PI, course_heading * 180.0 / M_PI);
       inject_heading = false;
     } else {
       inject_heading = true;
@@ -361,10 +350,8 @@ bool EKF::updateWithGPSMeasurements(std::vector<Eigen::Matrix<double, 6, 1>> gps
   fixed_error_state_ = ins_error_state_ + K * (z - H_ * ins_error_state_);
   logger_->debug("EKF::updateWithGPSMeasurements - fixed_error_state: {}", fixed_error_state_.transpose());
   {
-    const Eigen::Matrix<double, 15, 15> i_kh =
-        Eigen::Matrix<double, 15, 15>::Identity() - K * H_;
-    Eigen::Matrix<double, 15, 15> p_new =
-        i_kh * P * i_kh.transpose() + K * R_ * K.transpose();
+    const Eigen::Matrix<double, 15, 15> i_kh = Eigen::Matrix<double, 15, 15>::Identity() - K * H_;
+    Eigen::Matrix<double, 15, 15> p_new = i_kh * P * i_kh.transpose() + K * R_ * K.transpose();
     fixed_error_state_covariance_ = 0.5 * (p_new + p_new.transpose()).eval();
   }
   // Position correction
@@ -393,12 +380,10 @@ bool EKF::updateWithGPSMeasurements(std::vector<Eigen::Matrix<double, 6, 1>> gps
 
   // Reset step
   tracker_->error_state_ptr_->resetErrorState();
-  tracker_->navigation_state_ptr_->setState(std::get<0>(fixed_navigation_state_),
-                                            std::get<1>(fixed_navigation_state_),
+  tracker_->navigation_state_ptr_->setState(std::get<0>(fixed_navigation_state_), std::get<1>(fixed_navigation_state_),
                                             std::get<2>(fixed_navigation_state_));
   tracker_->error_state_covariance_ptr_->setPMatrix(fixed_error_state_covariance_);
-  logger_->info("updateWithGPSMeasurements - p_n: {} v_n: {} T_n: {}",
-                std::get<0>(fixed_navigation_state_).transpose(),
+  logger_->info("updateWithGPSMeasurements - p_n: {} v_n: {} T_n: {}", std::get<0>(fixed_navigation_state_).transpose(),
                 std::get<1>(fixed_navigation_state_).transpose(),
                 EKF_INS::Utils::toEulerAngles(std::get<2>(fixed_navigation_state_)).transpose());
   // Set the most update state to provide
@@ -409,7 +394,7 @@ bool EKF::updateWithGPSMeasurements(std::vector<Eigen::Matrix<double, 6, 1>> gps
     current_state_covariance_ = fixed_error_state_covariance_;
     azimuth_ = Utils::yawFromDcm(std::get<2>(fixed_navigation_state_));
   }
-  return true;  // joint correction applied (coupled gate passed)
+  return true; // joint correction applied (coupled gate passed)
 }
 
 bool EKF::updatePartialState(const Eigen::MatrixXd &H, const Eigen::Matrix3d &R_block,
@@ -487,8 +472,7 @@ bool EKF::updatePartialState(const Eigen::MatrixXd &H, const Eigen::Matrix3d &R_
   fixed_error_state_ = ins_error_state_ + K * (z - H * ins_error_state_);
   {
     const Eigen::MatrixXd i_kh = Eigen::MatrixXd::Identity(15, 15) - K * H;
-    Eigen::MatrixXd p_new =
-        i_kh * P * i_kh.transpose() + K * R_block * K.transpose();
+    Eigen::MatrixXd p_new = i_kh * P * i_kh.transpose() + K * R_block * K.transpose();
     fixed_error_state_covariance_ = 0.5 * (p_new + p_new.transpose()).eval();
   }
   // Position correction (cross-covariance only when H selects δv)
@@ -515,8 +499,7 @@ bool EKF::updatePartialState(const Eigen::MatrixXd &H, const Eigen::Matrix3d &R_
 
   // Reset step
   tracker_->error_state_ptr_->resetErrorState();
-  tracker_->navigation_state_ptr_->setState(std::get<0>(fixed_navigation_state_),
-                                            std::get<1>(fixed_navigation_state_),
+  tracker_->navigation_state_ptr_->setState(std::get<0>(fixed_navigation_state_), std::get<1>(fixed_navigation_state_),
                                             std::get<2>(fixed_navigation_state_));
   tracker_->error_state_covariance_ptr_->setPMatrix(fixed_error_state_covariance_);
   logger_->info("{} - p_n: {} v_n: {} T_n: {}", label, std::get<0>(fixed_navigation_state_).transpose(),
@@ -530,7 +513,7 @@ bool EKF::updatePartialState(const Eigen::MatrixXd &H, const Eigen::Matrix3d &R_
     current_state_covariance_ = fixed_error_state_covariance_;
     azimuth_ = Utils::yawFromDcm(std::get<2>(fixed_navigation_state_));
   }
-  return true;  // correction applied — the 3-DOF gate passed
+  return true; // correction applied — the 3-DOF gate passed
 }
 
 bool EKF::updateWithVelocityMeasurement(Eigen::Vector3d velocity, const Eigen::Matrix3d &R_velocity,
@@ -598,9 +581,7 @@ void EKF::setQMatrix(const Eigen::MatrixXd &Q) {
 
 void EKF::setRMatrix(const Eigen::MatrixXd &R) { R_ = R; }
 
-void EKF::setInitialCovariance(const Eigen::MatrixXd &P0) {
-  tracker_->error_state_covariance_ptr_->setPMatrix(P0);
-}
+void EKF::setInitialCovariance(const Eigen::MatrixXd &P0) { tracker_->error_state_covariance_ptr_->setPMatrix(P0); }
 
 void EKF::setForcedDt(double dt_s) { tracker_->setForcedDt(dt_s); }
 
@@ -614,7 +595,5 @@ void EKF::setInitialState(Eigen::Vector3d p_0, Eigen::Vector3d v_0, Eigen::Matri
   }
 }
 
-void EKF::start() {
-  is_running_ = true;
-}
+void EKF::start() { is_running_ = true; }
 } // namespace EKF_INS

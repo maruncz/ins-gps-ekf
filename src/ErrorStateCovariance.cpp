@@ -5,7 +5,8 @@
 #include "ErrorStateCovariance.h"
 
 namespace EKF_INS {
-ErrorStateCovariance::ErrorStateCovariance(std::shared_ptr<EKF_INS::ErrorState> error_state_ptr) : P_(15, 15), Q_(15, 15) {
+ErrorStateCovariance::ErrorStateCovariance(std::shared_ptr<EKF_INS::ErrorState> error_state_ptr)
+    : P_(15, 15), Q_(15, 15) {
   error_state_ptr_ = error_state_ptr;
   // Initialize P with reasonable default uncertainties
   // Position: (5m)^2 for horizontal, (10m)^2 for altitude
@@ -36,18 +37,17 @@ ErrorStateCovariance::ErrorStateCovariance(std::shared_ptr<EKF_INS::ErrorState> 
   // the diagonal is set below. Uninitialized off-diagonals made P_pred (and
   // every downstream gate decision) nondeterministic.
   P_.setZero();
-  const double m2_to_rad2 =
-      1.0 / (Utils::Re * Utils::Re); // (5 m)^2 = 6.15e-13 rad^2
-  P_.diagonal() << std::pow(5.0, 2) * m2_to_rad2, std::pow(5.0, 2) * m2_to_rad2,
-      std::pow(10.0, 2), std::pow(0.5, 2), std::pow(0.5, 2), std::pow(0.5, 2),
-      std::pow(3.0 * M_PI / 180.0, 2), std::pow(3.0 * M_PI / 180.0, 2),
-      std::pow(10.0 * M_PI / 180.0, 2), std::pow(0.1, 2), std::pow(0.1, 2),
-      std::pow(0.1, 2), std::pow(0.01, 2), std::pow(0.01, 2), std::pow(0.01, 2);
+  const double m2_to_rad2 = 1.0 / (Utils::Re * Utils::Re); // (5 m)^2 = 6.15e-13 rad^2
+  P_.diagonal() << std::pow(5.0, 2) * m2_to_rad2, std::pow(5.0, 2) * m2_to_rad2, std::pow(10.0, 2), std::pow(0.5, 2),
+      std::pow(0.5, 2), std::pow(0.5, 2), std::pow(3.0 * M_PI / 180.0, 2), std::pow(3.0 * M_PI / 180.0, 2),
+      std::pow(10.0 * M_PI / 180.0, 2), std::pow(0.1, 2), std::pow(0.1, 2), std::pow(0.1, 2), std::pow(0.01, 2),
+      std::pow(0.01, 2), std::pow(0.01, 2);
   Q_.setZero();
 }
 
-ErrorStateCovariance::ErrorStateCovariance(std::shared_ptr<EKF_INS::ErrorState> error_state_ptr, const Eigen::MatrixXd &Q) : ErrorStateCovariance(
-    error_state_ptr) {
+ErrorStateCovariance::ErrorStateCovariance(std::shared_ptr<EKF_INS::ErrorState> error_state_ptr,
+                                           const Eigen::MatrixXd &Q)
+    : ErrorStateCovariance(error_state_ptr) {
   setQMatrix(Q);
 }
 
@@ -73,7 +73,5 @@ void ErrorStateCovariance::updateCovarianceMatrix(double dt) {
 
 Eigen::MatrixXd ErrorStateCovariance::getErrorStateCovariance() { return P_; }
 
-void ErrorStateCovariance::setPMatrix(const Eigen::MatrixXd &P) {
-  P_ = P;
-}
+void ErrorStateCovariance::setPMatrix(const Eigen::MatrixXd &P) { P_ = P; }
 } // namespace EKF_INS
