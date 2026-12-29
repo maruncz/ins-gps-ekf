@@ -7,6 +7,7 @@
 
 #include "Core.h"
 #include "Tracking.h"
+#include <limits>
 #include <mutex>
 
 namespace EKF_INS {
@@ -45,9 +46,44 @@ inline constexpr const char *gpsUpdateKindName(GpsUpdateKind kind) {
 // (ZUPT) velocity update and the app-side per-block NIS diagnostics
 // (imudp::detail::GATE_CHI2_3DOF aliases this — one named literal across
 // the two repositories, fix-plan step 3). The joint GPS gate uses its
-// own chi^2(6) threshold (18.0) inside updateWithGPSMeasurements.
+// own chi^2(6) threshold (CHI_SQ_6DOF below).
 // 12.84 = chi^2(3) at 99.50% CL.
+// These are the HISTORICAL DEFAULTS: each EKF instance keeps its own
+// overridable copy (setChiSq6Dof/setChiSq3Dof — validated, per-instance,
+// no global mutable config; remediation-plan step 2), so the named
+// literals stay the single source of the default values while a sweep
+// can retune one filter without touching the other.
 inline constexpr double CHI_SQ_3DOF = 12.84;
+// chi^2(6) at 99.38% CL — the coupled GPS joint-gate default (was a
+// function-local constant inside updateWithGPSMeasurements).
+inline constexpr double CHI_SQ_6DOF = 18.0;
+
+// Why the coupled chi^2(6) joint gate of the most recent
+// updateWithGPSMeasurements call rejected (remediation-plan step 2 —
+// exported by the app's --diag sidecar, gate_fail_reason column).
+//   None                 — the gate did not fail (it passed, or no GPS
+//                          update has run on this instance yet)
+//   NonPositiveDefinite  — S failed its LLT (diverged covariance);
+//                          fail-closed, state/P untouched
+//   NonFinite            — the statistic is non-finite (NaN state or
+//                          measurement); fail-closed
+//   OverThreshold        — finite d² above the chi^2(6) threshold; the
+//                          marginal dispatch then decides the branch
+enum class GateFailReason { None, NonPositiveDefinite, NonFinite, OverThreshold };
+
+// Stable lowercase name of a reason for diagnostics export ("" for None).
+inline constexpr const char *gateFailReasonName(GateFailReason reason) {
+  switch (reason) {
+  case GateFailReason::NonPositiveDefinite:
+    return "non_pd";
+  case GateFailReason::NonFinite:
+    return "non_finite";
+  case GateFailReason::OverThreshold:
+    return "over_threshold";
+  default:
+    return "";
+  }
+}
 
 class EKF {
  public:
@@ -86,6 +122,34 @@ class EKF {
   // (Rejected when no GPS update has run yet). Written on every call
   // path, including the early returns.
   GpsUpdateKind lastGpsUpdateKind() { return last_gps_kind_; }
+  // --- Gate thresholds + joint-gate record (remediation-plan step 2) ---
+  // Per-instance, VALIDATED setters for the two formerly compile-time
+  // gate constants: a non-finite or non-positive value is rejected
+  // (returns false, the current threshold is kept — log warning). There
+  // is no global mutable config: only this instance's state changes.
+  // Defaults (never changed by a rejected call):
+  //   setChiSq6Dof — coupled GPS chi^2(6) joint gate, default CHI_SQ_6DOF
+  //                  (18.0)
+  //   setChiSq3Dof — every 3-DOF gate (velocity/ZUPT update and the GPS
+  //                  dispatch marginals), default CHI_SQ_3DOF (12.84)
+  // At the defaults every gate decision is bit-identical to the
+  // pre-setter behavior.
+  bool setChiSq6Dof(double chi2);
+  bool setChiSq3Dof(double chi2);
+  double chiSq6Dof() const { return chi_sq_6dof_; }
+  double chiSq3Dof() const { return chi_sq_3dof_; }
+  // Statistics of the JOINT gate on the most recent
+  // updateWithGPSMeasurements call — the library-computed record the
+  // app's --diag sidecar exports (gate_chi2_6dof / gate_fail_reason):
+  //   lastGpsCoupledChi2 — the coupled d² the joint gate computed; NaN
+  //     when it could not be computed (non-positive-definite or
+  //     non-finite S), and NaN before the first GPS update runs.
+  //   lastGpsGateFailReason — why the joint gate rejected (None when it
+  //     passed or no update has run). Both are reset at the top of every
+  //     updateWithGPSMeasurements call, so a call never reads a stale
+  //     record from a previous row.
+  double lastGpsCoupledChi2() const { return last_gps_coupled_chi2_; }
+  GateFailReason lastGpsGateFailReason() const { return last_gps_gate_fail_reason_; }
   // Generic NED-velocity measurement update (3-DOF): measurement =
   // `velocity`, H selects ONLY the velocity error states, per-call
   // velocity-only 3x3 R, chi-square gate at CHI_SQ_3DOF (fail-closed on
@@ -152,6 +216,17 @@ class EKF {
   // Branch taken by the last updateWithGPSMeasurements (see
   // GpsUpdateKind); written on every call path.
   GpsUpdateKind last_gps_kind_ = GpsUpdateKind::Rejected;
+
+  // Per-instance gate thresholds — defaults are the historical
+  // compile-time constants (CHI_SQ_6DOF / CHI_SQ_3DOF); overridden only
+  // through the validated setters above (remediation-plan step 2).
+  double chi_sq_6dof_ = CHI_SQ_6DOF;
+  double chi_sq_3dof_ = CHI_SQ_3DOF;
+
+  // Joint-gate record of the last updateWithGPSMeasurements call (see
+  // the public getters above); NaN / None until the first call.
+  double last_gps_coupled_chi2_ = std::numeric_limits<double>::quiet_NaN();
+  GateFailReason last_gps_gate_fail_reason_ = GateFailReason::None;
 
   std::unique_ptr<spdlog::logger> logger_;
   std::shared_ptr<spdlog::sinks::stdout_color_sink_mt> console_sink_;

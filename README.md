@@ -264,11 +264,16 @@ Main filter class. All public methods are thread-safe for reading state.
 | `void setInitialState(Vector3d p_0, Vector3d v_0, Matrix3d T_0)` | Set initial navigation state. `p_0` = [latitude (rad), longitude (rad), altitude (m)], `v_0` = NED velocity (m/s), `T_0` = body-to-nav DCM. |
 | `void start()` | Start the filter (resets the clock). Must be called before feeding measurements. |
 | `void updateWithInertialMeasurement(Vector3d data, Type type)` | Feed an IMU sample. `type` is `ACCELEROMETER` (m/s<sup>2</sup>, body frame) or `GYRO` (rad/s, body frame). |
-| `bool updateWithGPSMeasurements(vector<Matrix<double,6,1>> gps_data)` | Feed one or more GPS fixes. Each 6&times;1 vector: [lat (rad), lon (rad), alt (m), v_N, v_E, v_D] (m/s). Multiple fixes are averaged. **Joint-first semantics with partial dispatch** (fix-plan step 4): the coupled χ²(6) gate at 18.0 runs first on the full 6-DOF innovation, fail-closed — a non-positive-definite innovation covariance or a non-finite statistic rejects before any correction runs (state/P untouched), and dispatch never runs on such a P. A pass applies the joint correction. When the joint gate rejects on its STATISTIC, the two fail-closed χ²(3) = `CHI_SQ_3DOF` marginals dispatch: position passes / velocity fails → position-only update, velocity passes / position fails → velocity-only update (both via `updatePartialState`); both fail — or both pass while the coupled statistic is still over threshold — → rejected fail-closed. Every row the joint gate admitted before step 4 is still a joint correction (acceptance is a strict superset). Returns `true` iff ANY correction was applied; `false` if the filter is not running, the input is empty, or no branch applied. The branch is reported by `lastGpsUpdateKind()`. |
-| `bool updateWithVelocityMeasurement(Vector3d velocity, const Matrix3d &R_velocity, bool allow_heading_injection = true)` | Generic 3-DOF NED-velocity update: measurement = `velocity`, H selects only the velocity error states, per-call velocity-only 3&times;3 R, fail-closed χ²(3) gate at `CHI_SQ_3DOF`, cross-covariance position/attitude injection. Used by the ZUPT wrapper below (ZUPT is a velocity-only measurement from a different, confirmed-stop-authorized source — not GPS cross-correlation) and by the GPS velocity-only dispatch branch of `updateWithGPSMeasurements`. |
+| `bool updateWithGPSMeasurements(vector<Matrix<double,6,1>> gps_data)` | Feed one or more GPS fixes. Each 6&times;1 vector: [lat (rad), lon (rad), alt (m), v_N, v_E, v_D] (m/s). Multiple fixes are averaged. **Joint-first semantics with partial dispatch** (fix-plan step 4): the coupled χ²(6) gate runs first on the full 6-DOF innovation with the per-instance threshold (`chiSq6Dof()`, default `CHI_SQ_6DOF` = 18.0), fail-closed — a non-finite innovation covariance S or innovation z (classified `non_finite` before factorization) or a non-positive-definite S (`non_pd`) rejects before any correction runs (state/P untouched), and dispatch never runs on such a P. A pass applies the joint correction. When the joint gate rejects on its STATISTIC, the two fail-closed χ²(3) marginals (`chiSq3Dof()`, default `CHI_SQ_3DOF` = 12.84) dispatch: position passes / velocity fails → position-only update, velocity passes / position fails → velocity-only update (both via `updatePartialState`); both fail — or both pass while the coupled statistic is still over threshold — → rejected fail-closed. Every row the joint gate admitted before step 4 is still a joint correction (acceptance is a strict superset). Returns `true` iff ANY correction was applied; `false` if the filter is not running, the input is empty, or no branch applied. The branch is reported by `lastGpsUpdateKind()`. |
+| `bool updateWithVelocityMeasurement(Vector3d velocity, const Matrix3d &R_velocity, bool allow_heading_injection = true)` | Generic 3-DOF NED-velocity update: measurement = `velocity`, H selects only the velocity error states, per-call velocity-only 3&times;3 R, fail-closed χ²(3) gate at the per-instance `chiSq3Dof()` threshold (default `CHI_SQ_3DOF` = 12.84), cross-covariance position/attitude injection. Used by the ZUPT wrapper below (ZUPT is a velocity-only measurement from a different, confirmed-stop-authorized source — not GPS cross-correlation) and by the GPS velocity-only dispatch branch of `updateWithGPSMeasurements`. |
 | `bool updateWithZuptVelocity(Vector3d velocity, const Matrix3d &R_velocity)` | Thin ZUPT wrapper over `updateWithVelocityMeasurement` (heading/course injection disabled — a zero-velocity measurement carries no course). `R_velocity` is the 3&times;3 velocity-only covariance; fails closed (returns `false`, state/P untouched) on a non-positive-definite innovation covariance or a non-finite statistic. Entry-refreshes state/covariance like the GPS update (safe back-to-back GPS→ZUPT). Returns `true` iff the correction was applied. |
 | `void setQMatrix(const MatrixXd &Q)` | Set process noise covariance (15&times;15). |
 | `void setRMatrix(const MatrixXd &R)` | Set measurement noise covariance (6&times;6). |
+| `bool setChiSq6Dof(double chi2)` | Set the coupled GPS joint-gate χ²(6) threshold for this instance (default `CHI_SQ_6DOF` = 18.0). Validated: a non-finite or non-positive value is rejected (`false` returned, current threshold kept) — there is no global mutable config. |
+| `bool setChiSq3Dof(double chi2)` | Set the shared 3-DOF gate threshold for this instance (default `CHI_SQ_3DOF` = 12.84; used by the velocity/ZUPT update and the GPS dispatch marginals). Same validation contract as `setChiSq6Dof`. |
+| `double chiSq6Dof()` / `double chiSq3Dof()` | Current per-instance gate thresholds. |
+| `double lastGpsCoupledChi2()` | Coupled 6-DOF d² the joint gate computed on the most recent `updateWithGPSMeasurements` call; `NaN` when it could not be computed (non-positive-definite/non-finite S) or before the first call. Reset at the top of every call. |
+| `GateFailReason lastGpsGateFailReason()` | Why the joint gate rejected on the most recent call (`None` when it passed or no call has run). |
 | `tuple<Vector3d, Vector3d, Matrix3d> getNavigationState()` | Returns (position, velocity, DCM). |
 | `Vector3d getPositionState()` | Returns position [lat, lon, alt]. |
 | `Vector3d getVelocityState()` | Returns NED velocity. |
@@ -293,6 +298,30 @@ the branch of the most recent `updateWithGPSMeasurements` call
 `--diag` sidecar as `gps_update_kind` (`gpsUpdateKindName()` gives the
 stable lowercase name). `gps_accepted` (the bool return) is true iff
 ANY correction was applied.
+
+### `EKF_INS::GateFailReason` (remediation-plan step 2)
+
+Enum: `None` (the joint gate did not fail — it passed, or no GPS update
+has run yet), `NonPositiveDefinite` (S failed its LLT — diverged
+covariance, fail-closed), `NonFinite` (non-finite S or innovation z —
+checked BEFORE factorization, so a NaN/Inf input can never yield a
+plausible-looking statistic — or a non-finite statistic after the solve;
+fail-closed; the shared 3-DOF gate records the same reason),
+`OverThreshold` (finite d² above the χ²(6) threshold — the marginal
+dispatch then decides the branch). Reported by
+`EKF::lastGpsGateFailReason()` together with `EKF::lastGpsCoupledChi2()`
+(the statistic itself) — the pair is exported by the consuming repo's
+`--diag` sidecar as `gate_fail_reason` / `gate_chi2_6dof`
+(`gateFailReasonName()` gives the stable lowercase name, `""` for `None`).
+
+### `EKF_INS::CHI_SQ_3DOF` / `EKF_INS::CHI_SQ_6DOF`
+
+Default gate thresholds: 12.84 (χ²(3) at 99.50% CL) and 18.0 (χ²(6) at
+99.38% CL). Each `EKF` instance holds its own copy (defaulting to these
+constants); `setChiSq3Dof` / `setChiSq6Dof` retune one instance without
+any global state. `imudp::detail::GATE_CHI2_3DOF` in the consuming repo
+aliases `CHI_SQ_3DOF` (static-asserted there), so the default literal
+still exists exactly once across the two repositories.
 
 ### `EKF_INS::Utils`
 

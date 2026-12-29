@@ -3,6 +3,7 @@
 //
 
 #include "EKF.h"
+#include <cmath>
 #include <limits>
 
 namespace EKF_INS {
@@ -88,12 +89,34 @@ void EKF::updateWithInertialMeasurement(Eigen::Vector3d data, EKF_INS::Type type
 
 bool EKF::gateChiSquare3(const Eigen::Vector3d &z, const Eigen::Matrix3d &S, const char *label,
                          Eigen::LLT<Eigen::Matrix3d> &llt, double &d2) {
-  // Fail-closed chi^2(3) gate at CHI_SQ_3DOF (12.84 = chi^2(3) at 99.50%
-  // CL — the single shared threshold). A non-positive-definite S (diverged
-  // P) or a non-finite statistic (NaN state/measurement) must never reach
-  // a correction — `NaN > threshold` is false, so the finiteness check is
+  // Fail-closed chi^2(3) gate at the per-instance chi_sq_3dof_ (default
+  // CHI_SQ_3DOF = 12.84 = chi^2(3) at 99.50% CL — the single shared
+  // threshold). A non-positive-definite S (diverged P) or a non-finite
+  // statistic (NaN state/measurement) must never reach a correction —
+  // `NaN > threshold` is false, so the finiteness check is
   // load-bearing. On success `llt` holds S's factorization for the gain
   // solve (no explicit inverse).
+  // --- Finiteness BEFORE definiteness (the same contract as the joint
+  // gate in updateWithGPSMeasurements): Eigen's LLT reports Success for
+  // NaN/Inf input and an 1/inf solve backs out to 0, so a non-finite S
+  // factorized first produced a FINITE, plausible d² and APPLIED the
+  // correction (the fail-open this block closes — the 3-DOF path
+  // reached it from updatePartialState: velocity/ZUPT updates and the
+  // GPS dispatch marginals). Non-finite S/z → NonFinite in the gate
+  // record; only a finite, still non-positive-definite S → the
+  // pre-existing LLT-failure reject below (unchanged classification).
+  if (!S.allFinite()) {
+    last_gps_gate_fail_reason_ = GateFailReason::NonFinite;
+    logger_->warn("{} innovation rejected: non-finite innovation covariance S — update skipped", label);
+    d2 = std::numeric_limits<double>::quiet_NaN();
+    return false;
+  }
+  if (!z.allFinite()) {
+    last_gps_gate_fail_reason_ = GateFailReason::NonFinite;
+    logger_->warn("{} innovation rejected: non-finite innovation z — update skipped", label);
+    d2 = std::numeric_limits<double>::quiet_NaN();
+    return false;
+  }
   llt.compute(S);
   if (llt.info() != Eigen::Success) {
     logger_->warn("{} innovation rejected: S not positive definite (diverged covariance) — update skipped", label);
@@ -101,15 +124,49 @@ bool EKF::gateChiSquare3(const Eigen::Vector3d &z, const Eigen::Matrix3d &S, con
     return false;
   }
   d2 = z.transpose() * llt.solve(z);
-  if (!std::isfinite(d2) || d2 > CHI_SQ_3DOF) {
+  if (!std::isfinite(d2) || d2 > chi_sq_3dof_) {
+    if (!std::isfinite(d2)) {
+      // Defense in depth: S and z are finite above, so this only fires
+      // on an overflowing solve — classified NonFinite, same as the
+      // joint gate (an over-threshold d² records nothing here: the
+      // caller's OverThreshold record must survive the marginal gate).
+      last_gps_gate_fail_reason_ = GateFailReason::NonFinite;
+    }
     logger_->warn("{} innovation rejected: d²={:.1f} > threshold={:.1f} (or non-finite) — update skipped", label, d2,
-                  CHI_SQ_3DOF);
+                  chi_sq_3dof_);
     return false;
   }
   return true;
 }
 
+bool EKF::setChiSq6Dof(double chi2) {
+  // Validated per-instance gate setter (remediation-plan step 2):
+  // non-finite/non-positive values are rejected and the current
+  // threshold kept — no global mutable config.
+  if (!std::isfinite(chi2) || chi2 <= 0.0) {
+    logger_->warn("setChiSq6Dof: rejected non-finite/non-positive threshold {} — keeping {:.2f}", chi2, chi_sq_6dof_);
+    return false;
+  }
+  chi_sq_6dof_ = chi2;
+  return true;
+}
+
+bool EKF::setChiSq3Dof(double chi2) {
+  // Same validation contract as setChiSq6Dof (see above).
+  if (!std::isfinite(chi2) || chi2 <= 0.0) {
+    logger_->warn("setChiSq3Dof: rejected non-finite/non-positive threshold {} — keeping {:.2f}", chi2, chi_sq_3dof_);
+    return false;
+  }
+  chi_sq_3dof_ = chi2;
+  return true;
+}
+
 bool EKF::updateWithGPSMeasurements(std::vector<Eigen::Matrix<double, 6, 1>> gps_data) {
+  // Reset the joint-gate record FIRST so no caller can read a stale
+  // statistic/reason from a previous row (remediation-plan step 2 —
+  // every early return below leaves it at NaN/None).
+  last_gps_coupled_chi2_ = std::numeric_limits<double>::quiet_NaN();
+  last_gps_gate_fail_reason_ = GateFailReason::None;
   auto reject = [this](const char *reason) {
     last_gps_kind_ = GpsUpdateKind::Rejected;
     logger_->warn("GPS innovation rejected: {} — update skipped", reason);
@@ -167,20 +224,47 @@ bool EKF::updateWithGPSMeasurements(std::vector<Eigen::Matrix<double, 6, 1>> gps
   // positive definite either (an indefinite S implies at least one suspect
   // block; the marginal gates below would then be gating on garbage).
   Eigen::MatrixXd S = H_ * P * H_.transpose() + R_;
-  constexpr double chi_sq_threshold_6dof = 18.0;  // χ²(6) at 99.38% CL
+  // Coupled chi^2(6) threshold — the per-instance member (default
+  // CHI_SQ_6DOF = 18.0 at 99.38% CL; setChiSq6Dof for sweeps).
+  const double chi_sq_threshold_6dof = chi_sq_6dof_;
   // One factorization serves both the gate statistic and — on the joint
   // path below — the gain solve (no explicit S.inverse(), same as the
   // partial path in updatePartialState).
+  // --- Finiteness BEFORE definiteness (remediation-plan step 2 review).
+  // The gate used to factorize S first: every factorization failure was
+  // classified NonPositiveDefinite and finiteness was only checked on the
+  // resulting statistic — not enough, because Eigen's LLT reports Success
+  // for NaN/Inf input and an 1/inf solve backs out to 0, so a non-finite
+  // S can still produce a finite, plausible-looking d² (and a correction).
+  // Explicit allFinite() checks on S and on the innovation z run BEFORE
+  // the factorization: non-finite S/z → NonFinite; only a finite, still
+  // non-positive-definite S → NonPositiveDefinite. Both still reject
+  // fail-closed (state/P untouched) — only the recorded reason changes.
+  if (!S.allFinite()) {
+    last_gps_gate_fail_reason_ = GateFailReason::NonFinite;
+    return reject("non-finite innovation covariance S");
+  }
+  if (!z.allFinite()) {
+    last_gps_gate_fail_reason_ = GateFailReason::NonFinite;
+    return reject("non-finite GPS innovation z");
+  }
   Eigen::LLT<Eigen::MatrixXd> llt(S);
   {
     if (llt.info() != Eigen::Success) {
+      last_gps_gate_fail_reason_ = GateFailReason::NonPositiveDefinite;
       return reject("S not positive definite (diverged covariance)");
     }
     double mahalanobis_sq = z.transpose() * llt.solve(z);
     if (!std::isfinite(mahalanobis_sq)) {
+      // Defense in depth: S and z are finite above, so this only fires on
+      // an overflowing solve. Record stays NaN (reset at the top) — no
+      // meaningful statistic.
+      last_gps_gate_fail_reason_ = GateFailReason::NonFinite;
       return reject("non-finite joint statistic");
     }
+    last_gps_coupled_chi2_ = mahalanobis_sq;
     if (mahalanobis_sq > chi_sq_threshold_6dof) {
+      last_gps_gate_fail_reason_ = GateFailReason::OverThreshold;
       logger_->warn("GPS innovation rejected: d²={:.1f} > threshold={:.1f} — "
                     "evaluating partial dispatch (fix-plan step 4)",
                     mahalanobis_sq, chi_sq_threshold_6dof);
@@ -357,7 +441,8 @@ bool EKF::updatePartialState(const Eigen::MatrixXd &H, const Eigen::Matrix3d &R_
   Eigen::MatrixXd P = ins_error_state_covariance_;
   Eigen::Matrix3d S = H * P * H.transpose() + R_block;
 
-  // Fail-closed chi^2(3) gate at CHI_SQ_3DOF; `llt` is reused for the
+  // Fail-closed chi^2(3) gate at the per-instance chi_sq_3dof_ (default
+  // CHI_SQ_3DOF); `llt` is reused for the
   // gain — solved, never inverted.
   Eigen::LLT<Eigen::Matrix3d> llt;
   double d2 = 0.0;
@@ -452,7 +537,8 @@ bool EKF::updateWithVelocityMeasurement(Eigen::Vector3d velocity, const Eigen::M
                                         bool allow_heading_injection) {
   // Generic NED-velocity measurement update: H selects ONLY the velocity
   // error states (rows 3..5), R is the per-call velocity-only 3x3
-  // covariance, gate at CHI_SQ_3DOF. Used by the thin ZUPT wrapper
+  // covariance, gate at the per-instance chi_sq_3dof_ (default
+  // CHI_SQ_3DOF). Used by the thin ZUPT wrapper
   // below AND by the GPS velocity-only dispatch branch of
   // updateWithGPSMeasurements (fix-plan step 4 — both directions of the
   // partial GPS dispatch live there).
