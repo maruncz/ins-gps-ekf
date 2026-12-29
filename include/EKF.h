@@ -118,6 +118,35 @@ class EKF {
   //   correction was applied (= exported gps_accepted); the branch is
   //   reported by lastGpsUpdateKind().
   bool updateWithGPSMeasurements(std::vector<Eigen::Matrix<double, 6, 1>> gps_data);
+  // Explicit-R overload of the GPS update (REQUIRED second argument — no
+  // default, so the overloads can never be confused at a call site).
+  // Identical joint-gate / marginal-dispatch / gain / Joseph semantics to
+  // the legacy overload above, except that the EFFECTIVE measurement noise
+  // for THIS call is `r_diag` instead of the installed R_:
+  //   - ONE value feeds the whole update — the coupled chi^2(6) gate, both
+  //     chi^2(3) marginals, the dispatch decision, the Kalman gain and both
+  //     Joseph covariance paths (no per-branch R);
+  //   - the installed R_ member is NEVER written (reentrancy; the explicit
+  //     value must not persist) — a later legacy call still uses R_,
+  //     bit-identically to a run that never saw an explicit-R call;
+  //   - `r_diag` is the DIAGONAL of the 6x6 measurement noise in the same
+  //     units as setRMatrix's diagonal — [lat (rad²), lon (rad²), alt
+  //     (m²), vN ((m/s)²), vE, vD] — converted to a full diagonal matrix
+  //     internally. A diagonal is sufficient for the dynamic-lag inflation
+  //     model (diagonal ΔR, PSD by construction) and keeps PSD-unsafe dense
+  //     inputs out of this path; a dense R remains installable once via
+  //     setRMatrix for the legacy overload.
+  //   FAIL-CLOSED validation, before any other work: a non-finite entry
+  //   (recorded GateFailReason::NonFinite) or a non-positive diagonal
+  //   entry (recorded GateFailReason::NonPositiveDefinite) rejects the
+  //   call — returns false, state/P untouched, lastGpsUpdateKind() ==
+  //   Rejected — with NO fallback to the installed R_ (a silent fallback
+  //   would hide a bad per-call R behind a plausible statistic).
+  //   With the same values as R_ installed, results are bit-identical to
+  //   the legacy overload (default R_: both overloads are byte-identical
+  //   by construction).
+  bool updateWithGPSMeasurements(std::vector<Eigen::Matrix<double, 6, 1>> gps_data,
+                                 const Eigen::Matrix<double, 6, 1> &r_diag);
   // Branch taken by the most recent updateWithGPSMeasurements call
   // (Rejected when no GPS update has run yet). Written on every call
   // path, including the early returns.
@@ -176,6 +205,23 @@ class EKF {
   void setQMatrix(const Eigen::MatrixXd &Q);
   void setRMatrix(const Eigen::MatrixXd &R);
   void setInitialCovariance(const Eigen::MatrixXd &P0);
+  // Opt-in latitude-aware conversion of the DEFAULT initial covariance P₀
+  // (fixed-φ0 policy: ONE reference latitude supplied at init time, never
+  // per-row). Reinstalls the library's default P₀ with the horizontal
+  // (5 m)² prior converted exactly at φ0: north / Rm(φ0)², east /
+  // (Rn(φ0)·cos φ0)² — reading the prior back in metres gives exactly 5 m
+  // on both axes at φ0 (the default converts both axes with 1/Re² and is
+  // therefore ~3.28 m east at 49°). All non-horizontal entries keep their
+  // state-unit default values. Returns false — P untouched — for a
+  // non-finite φ0 or |φ0| > π/2 (fail-closed; no silent use of φ0, no
+  // silent fall back to the spherical default). Purely opt-in: never
+  // calling it leaves P₀ byte-identical to the historical behavior, and
+  // this method does NOT change Q or R (the Q/R defaults keep their
+  // spherical 1/Re² conversion — supply latitude-aware Q/R through
+  // setQMatrix / setRMatrix, in error-state units, if desired). Overrides
+  // any P₀ previously installed via setInitialCovariance (call it instead
+  // of, or after, that setter at init time).
+  bool setLatitudeAwareInitialCovariance(double phi0);
   void setForcedDt(double dt_s);
   void setCovarianceDt(double dt_s);
   void setVelocityThreshold(double v) { velocity_threshold_ = v; }
@@ -199,6 +245,15 @@ class EKF {
   // injection heuristic (GPS-sourced velocities: yes; ZUPT: no).
   bool updatePartialState(const Eigen::MatrixXd &H, const Eigen::Matrix3d &R_block, const Eigen::VectorXd &measurement,
                           bool allow_azimuth, const char *label);
+
+  // Shared body of BOTH updateWithGPSMeasurements overloads: `R` is the
+  // effective 6x6 measurement noise for this call — the legacy overload
+  // passes the installed R_ by const reference (read-only, never
+  // modified), the explicit-R overload passes a diagonal matrix built
+  // from its validated r_diag. Every R read inside (joint gate, marginal
+  // dispatch, gain, Joseph) goes through this one parameter; the R_ member
+  // is never written here.
+  bool updateWithGPSMeasurementsImpl(std::vector<Eigen::Matrix<double, 6, 1>> gps_data, const Eigen::MatrixXd &R);
 
   std::unique_ptr<Tracking> tracker_;
 

@@ -3,6 +3,7 @@
 //
 
 #include "ErrorStateCovariance.h"
+#include <cmath>
 
 namespace EKF_INS {
 ErrorStateCovariance::ErrorStateCovariance(std::shared_ptr<EKF_INS::ErrorState> error_state_ptr)
@@ -38,10 +39,10 @@ ErrorStateCovariance::ErrorStateCovariance(std::shared_ptr<EKF_INS::ErrorState> 
   // every downstream gate decision) nondeterministic.
   P_.setZero();
   const double m2_to_rad2 = 1.0 / (Utils::Re * Utils::Re); // (5 m)^2 = 6.15e-13 rad^2
-  P_.diagonal() << std::pow(5.0, 2) * m2_to_rad2, std::pow(5.0, 2) * m2_to_rad2, std::pow(10.0, 2), std::pow(0.5, 2),
-      std::pow(0.5, 2), std::pow(0.5, 2), std::pow(3.0 * M_PI / 180.0, 2), std::pow(3.0 * M_PI / 180.0, 2),
-      std::pow(10.0 * M_PI / 180.0, 2), std::pow(0.1, 2), std::pow(0.1, 2), std::pow(0.1, 2), std::pow(0.01, 2),
-      std::pow(0.01, 2), std::pow(0.01, 2);
+  // Same arithmetic as always (defaultP0Diag holds the verbatim expressions):
+  // with no opt-in call the P₀ installed here is byte-identical to the
+  // historical spherical default.
+  P_.diagonal() = defaultP0Diag(m2_to_rad2, m2_to_rad2);
   Q_.setZero();
 }
 
@@ -49,6 +50,36 @@ ErrorStateCovariance::ErrorStateCovariance(std::shared_ptr<EKF_INS::ErrorState> 
                                            const Eigen::MatrixXd &Q)
     : ErrorStateCovariance(error_state_ptr) {
   setQMatrix(Q);
+}
+
+Eigen::Matrix<double, 15, 1> ErrorStateCovariance::defaultP0Diag(double north_m2_to_unit2, double east_m2_to_unit2) {
+  // Default P₀ diagonal — the expressions are the historical ones, verbatim
+  // (see the constructor's unit/spherical comments): only entries 0 and 1
+  // are unit conversions of the (5 m)² horizontal prior, everything else is
+  // already in error-state units.
+  Eigen::Matrix<double, 15, 1> diag;
+  diag << std::pow(5.0, 2) * north_m2_to_unit2, std::pow(5.0, 2) * east_m2_to_unit2, std::pow(10.0, 2),
+      std::pow(0.5, 2), std::pow(0.5, 2), std::pow(0.5, 2), std::pow(3.0 * M_PI / 180.0, 2),
+      std::pow(3.0 * M_PI / 180.0, 2), std::pow(10.0 * M_PI / 180.0, 2), std::pow(0.1, 2), std::pow(0.1, 2),
+      std::pow(0.1, 2), std::pow(0.01, 2), std::pow(0.01, 2), std::pow(0.01, 2);
+  return diag;
+}
+
+bool ErrorStateCovariance::setLatitudeAwareInitialCovariance(double phi0) {
+  // Opt-in, fixed-φ0 policy: ONE reference latitude at init time. The
+  // conversion is exact geodesy — 1 rad of latitude spans Rm(φ0) metres,
+  // 1 rad of longitude spans Rn(φ0)·cos(φ0) metres — so reading the
+  // installed prior back in metres gives exactly (5 m) on both axes at
+  // φ0 (the spherical default claims ~3.28 m east at 49°).
+  // Fail-closed: non-finite or out-of-range latitude → false, P untouched
+  // (never a silent fall back to the spherical default).
+  if (!std::isfinite(phi0) || std::abs(phi0) > M_PI / 2.0) {
+    return false;
+  }
+  const double rm = Utils::Rm(phi0);
+  const double east_m_per_rad = Utils::Rn(phi0) * std::cos(phi0);
+  P_ = defaultP0Diag(1.0 / (rm * rm), 1.0 / (east_m_per_rad * east_m_per_rad)).asDiagonal();
+  return true;
 }
 
 void ErrorStateCovariance::setQMatrix(const Eigen::MatrixXd &Q) { Q_ = Q; }

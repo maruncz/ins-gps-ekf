@@ -159,6 +159,50 @@ bool EKF::setChiSq3Dof(double chi2) {
 }
 
 bool EKF::updateWithGPSMeasurements(std::vector<Eigen::Matrix<double, 6, 1>> gps_data) {
+  // Thin delegate: the installed R_ is the effective measurement noise for
+  // this call — passed by const reference into the shared body below, never
+  // copied, never modified. Byte-identical to the historical behavior (the
+  // body is the same code, reading R_ through the `R` parameter).
+  return updateWithGPSMeasurementsImpl(std::move(gps_data), R_);
+}
+
+bool EKF::updateWithGPSMeasurements(std::vector<Eigen::Matrix<double, 6, 1>> gps_data,
+                                    const Eigen::Matrix<double, 6, 1> &r_diag) {
+  // Reset the joint-gate record FIRST (same contract as the legacy path —
+  // a caller never reads a stale statistic/reason from a previous row).
+  last_gps_coupled_chi2_ = std::numeric_limits<double>::quiet_NaN();
+  last_gps_gate_fail_reason_ = GateFailReason::None;
+  // Fail-closed validation of the EXPLICIT R, before anything else. An
+  // invalid per-call R rejects the update — NEVER a silent fallback to the
+  // installed R_ (a fallback would hide a bad per-call R behind a plausible
+  // statistic and a correction computed from the wrong noise). The recorded
+  // reason mirrors what the joint gate records for the same defect in S: a
+  // non-finite R makes S non-finite (NonFinite), a non-positive diagonal
+  // entry makes R itself non-positive-definite (NonPositiveDefinite).
+  // state/P are untouched — no gate, dispatch or correction code has run.
+  if (!r_diag.allFinite()) {
+    last_gps_gate_fail_reason_ = GateFailReason::NonFinite;
+    last_gps_kind_ = GpsUpdateKind::Rejected;
+    logger_->warn("GPS update rejected: non-finite explicit R — update skipped (no fallback to installed R)");
+    return false;
+  }
+  if ((r_diag.array() <= 0.0).any()) {
+    last_gps_gate_fail_reason_ = GateFailReason::NonPositiveDefinite;
+    last_gps_kind_ = GpsUpdateKind::Rejected;
+    logger_->warn("GPS update rejected: explicit R has a non-positive diagonal entry — update skipped "
+                  "(no fallback to installed R)");
+    return false;
+  }
+  // One diagonal matrix feeds the WHOLE update (coupled chi^2(6) gate,
+  // both chi^2(3) marginals, dispatch decision, gain, both Joseph paths).
+  // The installed R_ is not touched — the explicit value is used only
+  // within this call and must not persist (reentrancy; a later legacy call
+  // still uses R_).
+  const Eigen::MatrixXd R = r_diag.asDiagonal();
+  return updateWithGPSMeasurementsImpl(std::move(gps_data), R);
+}
+
+bool EKF::updateWithGPSMeasurementsImpl(std::vector<Eigen::Matrix<double, 6, 1>> gps_data, const Eigen::MatrixXd &R) {
   // Reset the joint-gate record FIRST so no caller can read a stale
   // statistic/reason from a previous row (remediation-plan step 2 —
   // every early return below leaves it at NaN/None).
@@ -220,7 +264,11 @@ bool EKF::updateWithGPSMeasurements(std::vector<Eigen::Matrix<double, 6, 1>> gps
   // correction — dispatch must not run on a P whose 6-DOF block is not
   // positive definite either (an indefinite S implies at least one suspect
   // block; the marginal gates below would then be gating on garbage).
-  Eigen::MatrixXd S = H_ * P * H_.transpose() + R_;
+  // `R` is the effective measurement noise of THIS call: the installed R_
+  // (legacy overload) or the validated per-call diagonal (explicit-R
+  // overload) — one value for the gate, the dispatch, the gain and the
+  // Joseph update below.
+  Eigen::MatrixXd S = H_ * P * H_.transpose() + R;
   // Coupled chi^2(6) threshold — the per-instance member (default
   // CHI_SQ_6DOF = 18.0 at 99.38% CL; setChiSq6Dof for sweeps).
   const double chi_sq_threshold_6dof = chi_sq_6dof_;
@@ -274,10 +322,10 @@ bool EKF::updateWithGPSMeasurements(std::vector<Eigen::Matrix<double, 6, 1>> gps
       // reject fail-closed, no partial application. Both bad → reject.
       Eigen::LLT<Eigen::Matrix3d> llt_pos, llt_vel;
       double d2_pos = 0.0, d2_vel = 0.0;
-      const bool pos_pass = gateChiSquare3(z.head<3>(), P.topLeftCorner<3, 3>() + R_.topLeftCorner<3, 3>(),
+      const bool pos_pass = gateChiSquare3(z.head<3>(), P.topLeftCorner<3, 3>() + R.topLeftCorner<3, 3>(),
                                            "GPS position", llt_pos, d2_pos);
       const bool vel_pass =
-          gateChiSquare3(z.tail<3>(), P.block<3, 3>(3, 3) + R_.block<3, 3>(3, 3), "GPS velocity", llt_vel, d2_vel);
+          gateChiSquare3(z.tail<3>(), P.block<3, 3>(3, 3) + R.block<3, 3>(3, 3), "GPS velocity", llt_vel, d2_vel);
       if (pos_pass == vel_pass) {
         return reject(pos_pass ? "both marginals pass but the coupled statistic "
                                  "is over the chi^2(6) threshold (cross-block "
@@ -291,7 +339,7 @@ bool EKF::updateWithGPSMeasurements(std::vector<Eigen::Matrix<double, 6, 1>> gps
         Eigen::Matrix<double, 3, 15> H_pos = Eigen::Matrix<double, 3, 15>::Zero();
         H_pos.block<3, 3>(0, 0) = Eigen::Matrix3d::Identity();
         const bool applied =
-            updatePartialState(H_pos, R_.topLeftCorner<3, 3>(), Eigen::Vector3d(gps_data_mean.head<3>()),
+            updatePartialState(H_pos, R.topLeftCorner<3, 3>(), Eigen::Vector3d(gps_data_mean.head<3>()),
                                /*allow_azimuth=*/false, "GPS position-only");
         last_gps_kind_ = applied ? GpsUpdateKind::PositionOnly : GpsUpdateKind::Rejected;
         return applied;
@@ -301,7 +349,7 @@ bool EKF::updateWithGPSMeasurements(std::vector<Eigen::Matrix<double, 6, 1>> gps
       // (same rule as a GPS velocity row in the joint path).
       Eigen::Matrix<double, 3, 15> H_vel = Eigen::Matrix<double, 3, 15>::Zero();
       H_vel.block<3, 3>(0, 3) = Eigen::Matrix3d::Identity();
-      const bool applied = updatePartialState(H_vel, R_.block<3, 3>(3, 3), Eigen::Vector3d(gps_data_mean.tail<3>()),
+      const bool applied = updatePartialState(H_vel, R.block<3, 3>(3, 3), Eigen::Vector3d(gps_data_mean.tail<3>()),
                                               /*allow_azimuth=*/true, "GPS velocity-only");
       last_gps_kind_ = applied ? GpsUpdateKind::VelocityOnly : GpsUpdateKind::Rejected;
       return applied;
@@ -351,7 +399,7 @@ bool EKF::updateWithGPSMeasurements(std::vector<Eigen::Matrix<double, 6, 1>> gps
   logger_->debug("EKF::updateWithGPSMeasurements - fixed_error_state: {}", fixed_error_state_.transpose());
   {
     const Eigen::Matrix<double, 15, 15> i_kh = Eigen::Matrix<double, 15, 15>::Identity() - K * H_;
-    Eigen::Matrix<double, 15, 15> p_new = i_kh * P * i_kh.transpose() + K * R_ * K.transpose();
+    Eigen::Matrix<double, 15, 15> p_new = i_kh * P * i_kh.transpose() + K * R * K.transpose();
     fixed_error_state_covariance_ = 0.5 * (p_new + p_new.transpose()).eval();
   }
   // Position correction
@@ -582,6 +630,20 @@ void EKF::setQMatrix(const Eigen::MatrixXd &Q) {
 void EKF::setRMatrix(const Eigen::MatrixXd &R) { R_ = R; }
 
 void EKF::setInitialCovariance(const Eigen::MatrixXd &P0) { tracker_->error_state_covariance_ptr_->setPMatrix(P0); }
+
+bool EKF::setLatitudeAwareInitialCovariance(double phi0) {
+  // Thin forward to the covariance component (which owns the default-P₀
+  // math and the fail-closed φ0 validation); log the rejection here where
+  // the logger lives. Purely opt-in — never called ⇒ byte-identical
+  // default behavior.
+  if (!tracker_->error_state_covariance_ptr_->setLatitudeAwareInitialCovariance(phi0)) {
+    logger_->warn("setLatitudeAwareInitialCovariance: rejected invalid reference latitude {} (non-finite or "
+                  "|phi0| > pi/2) — P0 unchanged",
+                  phi0);
+    return false;
+  }
+  return true;
+}
 
 void EKF::setForcedDt(double dt_s) { tracker_->setForcedDt(dt_s); }
 
